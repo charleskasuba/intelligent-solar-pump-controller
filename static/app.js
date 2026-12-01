@@ -428,6 +428,77 @@ cvForm.addEventListener("submit", async (e) => {
   fetchSystemState();
 });
 
+async function fetchInsights() {
+  try {
+    const [analyticsRes, recsRes] = await Promise.all([
+      fetch(`${API_BASE}/api/analytics`),
+      fetch(`${API_BASE}/api/recommendations`),
+    ]);
+    renderAnalytics(await analyticsRes.json());
+    const recData = await recsRes.json();
+    renderRecommendations(recData.recommendations || []);
+  } catch (err) {
+    console.error("Failed to fetch insights:", err);
+  }
+}
+
+function renderAnalytics(a) {
+  const set = (id, value) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = value;
+  };
+  set("effScore", a.efficiency_score);
+  set("runtimeVal", `${a.pump_runtime_pct}%`);
+  set("avgSoil", `${a.avg_soil}%`);
+  set("soilTrend", a.soil_trend);
+  set("waterSave", `${a.water_saving_pct}%`);
+  set("avgTank", `${a.avg_main_tank}%`);
+  set("minTank", `${a.min_main_tank}%`);
+  set("telemetryAge", a.telemetry_age_s == null ? "awaiting" : `${a.telemetry_age_s}s`);
+
+  const effEl = document.getElementById("effScore");
+  if (effEl) {
+    effEl.style.color =
+      a.efficiency_score >= 75 ? "var(--primary)"
+        : a.efficiency_score >= 50 ? "var(--warning)"
+          : "var(--danger)";
+  }
+}
+
+function renderRecommendations(recs) {
+  const list = document.getElementById("recommendationsList");
+  if (!list) return;
+  list.innerHTML = "";
+
+  if (!recs.length) {
+    const li = document.createElement("li");
+    li.className = "rec-item rec-info";
+    li.innerHTML = '<span class="rec-badge">INFO</span><div class="rec-body"><strong>No recommendations</strong><span>Waiting for telemetry.</span></div>';
+    list.appendChild(li);
+    return;
+  }
+
+  recs.forEach((rec) => {
+    const li = document.createElement("li");
+    li.className = `rec-item rec-${rec.severity}`;
+
+    const badge = document.createElement("span");
+    badge.className = "rec-badge";
+    badge.textContent = String(rec.severity).toUpperCase();
+
+    const body = document.createElement("div");
+    body.className = "rec-body";
+    const title = document.createElement("strong");
+    title.textContent = rec.title;
+    const detail = document.createElement("span");
+    detail.textContent = rec.detail;
+    body.append(title, detail);
+
+    li.append(badge, body);
+    list.appendChild(li);
+  });
+}
+
 async function loadChatSuggestions() {
   try {
     const res = await fetch(`${API_BASE}/api/chat`, {
@@ -443,5 +514,7 @@ async function loadChatSuggestions() {
 }
 
 setInterval(fetchSystemState, 2000);
+setInterval(fetchInsights, 5000);
 fetchSystemState();
+fetchInsights();
 loadChatSuggestions();

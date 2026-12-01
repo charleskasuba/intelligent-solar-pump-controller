@@ -4,7 +4,7 @@ Three-tier AgriTech system for a solar-powered DC irrigation pump with:
 
 - **ESP32 firmware** — capacitive soil moisture, DHT22, dual ultrasonic tank levels, MOSFET PWM pump drive, SIM800L SMS control, hardware dry-run/overflow interlocks, Wi-Fi sync with the backend.
 - **FastAPI backend** — tabular **Q-Learning** irrigation policy, **ExG computer-vision** crop-stress analyzer, dynamic moisture targeting, solar-irradiance forecast proxy, REST APIs.
-- **Dashboard** — responsive vanilla HTML/CSS/JS control center with live gauges, tank visualizers, telemetry trend chart, manual/RL overrides, a crop-image uploader, an OpenStreetMap farm-location map, and a programmed **AI chatbot** for feature-phone-style Q&A.
+- **Dashboard** — responsive vanilla HTML/CSS/JS control center with live gauges, tank visualizers, telemetry trend chart, **system analytics**, **severity-ranked recommendations**, manual/RL overrides, a crop-image uploader, a live-GPS OpenStreetMap, and a programmed **AI chatbot** for feature-phone-style Q&A.
 
 ## Project structure
 
@@ -45,6 +45,8 @@ Open http://localhost:8000
 | POST   | `/api/analyze-crop` | Upload image, get crop stress index |
 | POST   | `/api/chat`       | Programmed Q&A chatbot (keyword intents + live answers) |
 | GET    | `/api/location`   | Farm coordinates used by the map      |
+| GET    | `/api/analytics`  | Rolling analytics (efficiency, runtime, trends, water saving) |
+| GET    | `/api/recommendations` | Actionable recommendations with severity |
 
 ## Deploy to Render
 
@@ -75,7 +77,20 @@ Set these in Render → Environment if you want a specific default reference.
 
 ### Programmed chatbot
 
-The floating **Ask AI** button opens a rule-based assistant (`/api/chat`). It matches keyword intents and answers with live telemetry where useful. Topics include system status, soil, tanks, pump/PWM, safety lockouts, solar, AUTO/RL mode, manual overrides, SMS commands, crop-health CV, Wi-Fi/offline behaviour, troubleshooting and farm location. Suggested questions appear as clickable chips.
+The floating **Ask AI** button opens a rule-based assistant (`/api/chat`). It matches keyword intents and answers with live telemetry where useful. Topics include system status, soil, tanks, pump/PWM, safety lockouts, solar, AUTO/RL mode, manual overrides, SMS commands, crop-health CV, Wi-Fi/offline behaviour, troubleshooting, analytics and farm location. Suggested questions appear as clickable chips.
+
+### Analytics & recommendations
+
+The backend keeps a rolling telemetry window and computes (`/api/analytics`):
+
+- Efficiency score (0–100) from soil-vs-target closeness, tank reserve and crop health
+- Pump runtime % and average PWM duty
+- Average/min/max soil, temperature and tank levels
+- Soil trend (rising / falling / stable)
+- Water saving vs. full duty
+- Telemetry age (staleness)
+
+`/api/recommendations` turns those metrics into severity-ranked actions (`critical`, `warning`, `info`, `success`) covering safety lockouts, low tanks, dry/over-wet soil, heat stress, crop stress, solar windows, water rationing, stale telemetry and fallback guidance. Both are shown as dashboard cards and can also be asked via the chatbot.
 
 > Free Render instances sleep after inactivity. The first request after idling can take ~30-60s; the ESP32 firmware uses an 8s HTTP timeout and its local edge fallback so the pump keeps running safely while the backend wakes.
 

@@ -119,6 +119,57 @@
       </div>
     </section>
 
+    <!-- System Analytics -->
+    <section class="card">
+      <h2>System Analytics</h2>
+      <div class="analytics-grid">
+        <div class="stat">
+          <span class="label">Efficiency Score</span>
+          <span id="effScore" class="stat-value">--</span>
+          <span class="sub">out of 100</span>
+        </div>
+        <div class="stat">
+          <span class="label">Pump Runtime</span>
+          <span id="runtimeVal" class="stat-value">--%</span>
+          <span class="sub">of recent samples</span>
+        </div>
+        <div class="stat">
+          <span class="label">Avg Soil Moisture</span>
+          <span id="avgSoil" class="stat-value">--%</span>
+          <span class="sub">trend: <strong id="soilTrend">--</strong></span>
+        </div>
+        <div class="stat">
+          <span class="label">Water Saving</span>
+          <span id="waterSave" class="stat-value">--%</span>
+          <span class="sub">vs full duty</span>
+        </div>
+        <div class="stat">
+          <span class="label">Avg Main Tank</span>
+          <span id="avgTank" class="stat-value">--%</span>
+          <span class="sub">min <strong id="minTank">--%</strong></span>
+        </div>
+        <div class="stat">
+          <span class="label">Telemetry Age</span>
+          <span id="telemetryAge" class="stat-value">--</span>
+          <span class="sub">last packet</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Recommendations -->
+    <section class="card">
+      <h2>Recommendations</h2>
+      <ul id="recommendationsList" class="rec-list">
+        <li class="rec-item rec-info">
+          <span class="rec-badge">INFO</span>
+          <div class="rec-body">
+            <strong>Waiting for data</strong>
+            <span>Analytics will populate once the ESP32 sends telemetry.</span>
+          </div>
+        </li>
+      </ul>
+    </section>
+
     <!-- Telemetry Trend -->
     <section class="card wide">
       <h2>Telemetry Trend</h2>

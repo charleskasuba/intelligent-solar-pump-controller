@@ -1,6 +1,7 @@
 import io
 import math
 import os
+import time
 from datetime import datetime
 from typing import Optional
 
@@ -105,6 +106,7 @@ system_state = {
     "crop_health_label": "Healthy Canopy",
     "target_moisture": 55.0,
     "last_updated": datetime.now().strftime("%H:%M:%S"),
+    "last_telemetry_epoch": None,
     "location": {
         "name": FARM_NAME,
         "lat": FARM_LAT,
@@ -163,6 +165,8 @@ CHAT_SUGGESTIONS = [
     "What SMS commands can I send?",
     "How is crop stress calculated?",
     "Where is the farm located?",
+    "Show me the analytics",
+    "What do you recommend?",
 ]
 
 
@@ -335,6 +339,28 @@ def _chat_save():
     )
 
 
+def _chat_analytics():
+    a = compute_analytics()
+    age = a["telemetry_age_s"]
+    age_text = "no packets yet" if age is None else f"{age}s ago"
+    return (
+        f"Analytics over {a['samples']} recent samples:\n"
+        f"- Efficiency score: {a['efficiency_score']}/100\n"
+        f"- Pump runtime: {a['pump_runtime_pct']}% | Avg PWM: {a['avg_pwm_pct']}%\n"
+        f"- Avg soil: {a['avg_soil']}% (min {a['min_soil']}, max {a['max_soil']}), "
+        f"trend {a['soil_trend']}\n"
+        f"- Avg main tank: {a['avg_main_tank']}% (min {a['min_main_tank']}%)\n"
+        f"- Water saving vs full duty: {a['water_saving_pct']}%\n"
+        f"- Last telemetry: {age_text}"
+    )
+
+
+def _chat_recommendations():
+    recs = generate_recommendations()
+    lines = "\n".join(f"- [{r['severity'].upper()}] {r['title']}: {r['detail']}" for r in recs)
+    return "Current recommendations:\n" + lines
+
+
 def _chat_help():
     return (
         "I can answer programmed questions about:\n"
@@ -342,6 +368,7 @@ def _chat_help():
         "- Safety lockouts, solar power and RL/AUTO mode\n"
         "- Manual overrides and SMS commands\n"
         "- Crop-health CV analysis, Wi-Fi/offline behaviour and farm location\n"
+        "- System analytics, efficiency and recommendations\n"
         "Try one of the suggested questions below."
     )
 
@@ -395,7 +422,13 @@ CHAT_INTENTS = [
                   "troubleshoot", "trouble", "nan", "wrong", "stuck", "fault",
                   "calibrate", "calibration", "sensor"],
      "answer": _chat_troubleshoot},
-    {"keywords": ["save water", "efficiency", "efficient", "conserve", "ration",
+    {"keywords": ["recommendation", "recommendations", "recommend", "advice",
+                  "suggest", "suggestion", "what should i do", "what should we do"],
+     "answer": _chat_recommendations},
+    {"keywords": ["analytics", "statistics", "stats", "report", "efficiency score",
+                  "efficiency", "performance", "score", "analysis"],
+     "answer": _chat_analytics},
+    {"keywords": ["save water", "efficient", "conserve", "ration",
                   "optimise", "optimize", "less water"],
      "answer": _chat_save},
     {"keywords": ["help", "what can you", "what can i ask", "commands", "options",
@@ -443,6 +476,147 @@ def generate_chat_reply(message: str) -> str:
     return best_answer() if callable(best_answer) else best_answer
 
 
+# ==================== ANALYTICS & RECOMMENDATIONS ====================
+def _mean(values):
+    values = [v for v in values if v is not None]
+    return sum(values) / len(values) if values else 0.0
+
+
+def _telemetry_age_seconds():
+    last = system_state.get("last_telemetry_epoch")
+    if last is None:
+        return None
+    return max(0, int(time.time() - last))
+
+
+def compute_analytics():
+    s = system_state
+    history = s.get("history", [])
+
+    soils = [h.get("soil") for h in history]
+    temps = [h.get("temp") for h in history]
+    pwms = [h.get("pwm") for h in history]
+    tanks = [h.get("main_tank") for h in history]
+    gh_tanks = [h.get("gh_tank") for h in history]
+    solars = [h.get("solar") for h in history]
+
+    avg_pwm = round(_mean(pwms), 1)
+    running = sum(1 for p in pwms if p is not None and p > 0)
+    runtime_pct = round(100.0 * running / len(pwms), 1) if pwms else 0.0
+
+    recent_soils = [v for v in soils if v is not None]
+    if len(recent_soils) >= 4:
+        half = len(recent_soils) // 2
+        first = _mean(recent_soils[:half])
+        last = _mean(recent_soils[half:])
+        delta = last - first
+        trend = "rising" if delta > 1.0 else "falling" if delta < -1.0 else "stable"
+    else:
+        trend = "stable"
+
+    target = s["target_moisture"]
+    soil_score = max(0.0, 100.0 - abs(s["soil_moisture"] - target) * 4.0)
+    reserve_score = max(0.0, min(100.0, (s["main_tank_level"] - 15.0) / 65.0 * 100.0))
+    crop_score = max(0.0, (1.0 - s["crop_stress_index"]) * 100.0)
+    efficiency = round(0.45 * soil_score + 0.30 * reserve_score + 0.25 * crop_score, 1)
+
+    return {
+        "samples": len(history),
+        "avg_soil": round(_mean(soils), 1),
+        "min_soil": round(min(recent_soils), 1) if recent_soils else 0.0,
+        "max_soil": round(max(recent_soils), 1) if recent_soils else 0.0,
+        "soil_trend": trend,
+        "avg_temp": round(_mean(temps), 1),
+        "max_temp": round(max([t for t in temps if t is not None], default=0.0), 1),
+        "avg_pwm_pct": avg_pwm,
+        "pump_runtime_pct": runtime_pct,
+        "avg_main_tank": round(_mean(tanks), 1),
+        "min_main_tank": round(min([t for t in tanks if t is not None], default=0.0), 1),
+        "avg_gh_tank": round(_mean(gh_tanks), 1),
+        "avg_solar": round(_mean(solars), 1),
+        "water_saving_pct": round(max(0.0, 100.0 - avg_pwm), 1),
+        "efficiency_score": efficiency,
+        "target_moisture": target,
+        "telemetry_age_s": _telemetry_age_seconds(),
+    }
+
+
+def generate_recommendations():
+    s = system_state
+    analytics = compute_analytics()
+    recs = []
+
+    def add(severity, title, detail):
+        recs.append({"severity": severity, "title": title, "detail": detail})
+
+    age = analytics["telemetry_age_s"]
+    if age is None:
+        add("info", "Waiting for telemetry",
+            "No ESP32 packet received yet. Power the device and confirm Wi-Fi/server settings.")
+    elif age > 30:
+        add("warning", "Telemetry is stale",
+            f"Last packet was {age}s ago. Check the ESP32 power, Wi-Fi and SERVER_URL.")
+
+    if s["safety_lockout"]:
+        add("critical", "Safety lockout active",
+            "The pump is stopped by a hardware interlock. Clear the tank condition before resuming.")
+    else:
+        if s["main_tank_level"] < 20:
+            add("warning", "Main tank running low",
+                f"Main tank is {s['main_tank_level']}%. Refill soon; dry-run lockout arms below 15%.")
+        if s["gh_tank_level"] > 85:
+            add("warning", "Greenhouse reservoir near full",
+                f"Greenhouse reservoir is {s['gh_tank_level']}%. Overflow lockout triggers above 90%.")
+
+    if s["soil_moisture"] < s["target_moisture"] - 10:
+        if s["solar_irradiance"] >= 500:
+            add("warning", "Soil is significantly dry",
+                "Increase the pump to Full Flow (255 PWM); peak solar can support it.")
+        else:
+            add("info", "Soil is dry but solar is low",
+                "Use Eco Flow (165 PWM) to conserve battery; expect slower moisture recovery.")
+    elif s["soil_moisture"] < s["target_moisture"] - 3:
+        add("info", "Irrigation likely needed",
+            "Soil is below target. AUTO/RL mode should start a pump cycle.")
+    elif s["soil_moisture"] > s["target_moisture"] + 5:
+        add("warning", "Soil above target",
+            "Keep the pump off to avoid waterlogging and root disease.")
+
+    if s["temperature"] > 32 and s["humidity"] < 45:
+        add("warning", "Heat / vapour-pressure stress",
+            "Hot dry air raises evapotranspiration. Irrigate early morning or late afternoon.")
+
+    if s["crop_stress_index"] >= 0.65:
+        add("critical", "Severe crop stress detected",
+            "Computer vision shows chlorosis/water stress. Raise the moisture target and inspect leaves.")
+    elif s["crop_stress_index"] >= 0.3:
+        add("warning", "Moderate crop stress",
+            "Consider a short Eco Flow cycle and re-check a canopy photo in a few hours.")
+
+    if s["solar_irradiance"] <= 5:
+        add("info", "Night / no solar",
+            "Pump is best kept off unless manually overridden. Plan irrigation for sunrise.")
+    elif s["solar_irradiance"] >= 500 and s["main_tank_level"] >= 35:
+        add("success", "Good solar window",
+            "Strong irradiance and healthy reserves: good time to irrigate if soil is below target.")
+
+    if analytics["soil_trend"] == "falling" and s["soil_moisture"] < s["target_moisture"]:
+        add("info", "Moisture trending down",
+            "Recent readings are drying out. Expect the RL agent to increase pump duty.")
+
+    if s["pump_pwm"] > 200 and s["main_tank_level"] < 35:
+        add("warning", "High pump duty with low reserves",
+            "Ration water: switch to Eco Flow or wait until the main tank is refilled.")
+
+    if not recs:
+        add("success", "All systems optimal",
+            "Soil, tanks, solar and crop health are within target. Maintain the current schedule.")
+
+    rank = {"critical": 0, "warning": 1, "info": 2, "success": 3}
+    recs.sort(key=lambda r: rank.get(r["severity"], 9))
+    return recs[:8]
+
+
 # ==================== API ENDPOINTS ====================
 @app.get("/healthz")
 def healthz():
@@ -460,6 +634,7 @@ def receive_telemetry(data: TelemetryPayload):
     system_state["mode"] = data.mode.upper()
     system_state["safety_lockout"] = data.safety_lockout
     system_state["last_updated"] = datetime.now().strftime("%H:%M:%S")
+    system_state["last_telemetry_epoch"] = time.time()
 
     target_m = calculate_dynamic_target_moisture(
         data.temperature, data.humidity, system_state["crop_stress_index"]
@@ -477,6 +652,9 @@ def receive_telemetry(data: TelemetryPayload):
         "soil": system_state["soil_moisture"],
         "temp": system_state["temperature"],
         "pwm": round((data.pump_pwm / 255.0) * 100),
+        "main_tank": system_state["main_tank_level"],
+        "gh_tank": system_state["gh_tank_level"],
+        "solar": system_state["solar_irradiance"],
     })
     if len(system_state["history"]) > 20:
         system_state["history"].pop(0)
@@ -497,6 +675,19 @@ def get_state():
 @app.get("/api/location")
 def get_location():
     return system_state["location"]
+
+
+@app.get("/api/analytics")
+def get_analytics():
+    return compute_analytics()
+
+
+@app.get("/api/recommendations")
+def get_recommendations():
+    return {
+        "generated_at": datetime.now().strftime("%H:%M:%S"),
+        "recommendations": generate_recommendations(),
+    }
 
 
 @app.post("/api/chat")
