@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Intelligent Solar Pump Controller | Zambia AgriTech</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>Solar DC Pump &amp; Greenhouse AI Controller</h1>
+      <p class="subtitle">RL Irrigation Optimization &bull; CV Crop Health &bull; Dual-Tank Safety</p>
+    </div>
+    <div class="status-badges">
+      <span id="lockoutBadge" class="badge badge-ok">Safety: OK</span>
+      <span id="modeBadge" class="badge badge-auto">Mode: AUTO (RL)</span>
+      <span id="syncTime" class="sync-text">Last sync: --:--:--</span>
+    </div>
+  </header>
+
+  <main class="dashboard-grid">
+    <!-- Greenhouse Telemetry -->
+    <section class="card">
+      <h2>Greenhouse Microclimate &amp; Soil</h2>
+      <div class="metrics-row">
+        <div class="metric-box">
+          <span class="label">Soil Moisture</span>
+          <span id="soilVal" class="value">--%</span>
+          <span class="sub">RL Target: <strong id="targetMoistureVal">--%</strong></span>
+        </div>
+        <div class="metric-box">
+          <span class="label">Temperature (DHT22)</span>
+          <span id="tempVal" class="value">-- &deg;C</span>
+          <span class="sub">Canopy Ambient</span>
+        </div>
+        <div class="metric-box">
+          <span class="label">Humidity (DHT22)</span>
+          <span id="humVal" class="value">--%</span>
+          <span class="sub">Relative Humidity</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Ultrasonic Tank Levels -->
+    <section class="card">
+      <h2>Ultrasonic Water Reserves</h2>
+      <div class="tanks-container">
+        <div class="tank-unit">
+          <div class="tank-visual">
+            <div id="mainTankFill" class="tank-fill" style="height: 0%"></div>
+          </div>
+          <p class="tank-title">Main Source Tank</p>
+          <p id="mainTankVal" class="tank-pct">--%</p>
+          <span class="sub">Dry-run cutoff &lt; 15%</span>
+        </div>
+
+        <div class="tank-unit">
+          <div class="tank-visual">
+            <div id="ghTankFill" class="tank-fill gh-fill" style="height: 0%"></div>
+          </div>
+          <p class="tank-title">Greenhouse Reservoir</p>
+          <p id="ghTankVal" class="tank-pct">--%</p>
+          <span class="sub">Overflow cutoff &gt; 90%</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- MOSFET DC Pump & RL Control -->
+    <section class="card">
+      <h2>DC Pump Actuation &amp; RL Policy</h2>
+      <div class="pump-status-bar">
+        <span>MOSFET PWM Output: <strong id="pwmPctVal">0%</strong> (<span id="pwmRawVal">0</span>/255)</span>
+        <div class="progress-track">
+          <div id="pwmBar" class="progress-fill"></div>
+        </div>
+      </div>
+
+      <div class="control-group">
+        <label>Control Mode:</label>
+        <div class="btn-group">
+          <button id="btnAuto" class="btn btn-primary active">AUTO (Reinforcement Learning)</button>
+          <button id="btnManual" class="btn btn-secondary">MANUAL Override</button>
+        </div>
+      </div>
+
+      <div id="manualControls" class="control-group disabled-panel">
+        <label for="pwmSlider">Manual Pump Speed (PWM): <span id="sliderLabel">0%</span></label>
+        <input type="range" id="pwmSlider" min="0" max="255" value="0" />
+        <button id="btnApplyManual" class="btn btn-accent">Apply Manual Speed</button>
+      </div>
+
+      <div class="control-group">
+        <label for="solarSlider">Simulated Solar Irradiance Forecast: <span id="solarLabel">780</span> W/m&sup2;</label>
+        <input type="range" id="solarSlider" min="0" max="1100" step="20" value="780" />
+      </div>
+    </section>
+
+    <!-- Computer Vision Crop Analysis -->
+    <section class="card">
+      <h2>Computer Vision Crop Health (Drone / Camera)</h2>
+      <p class="sub">Upload aerial drone or greenhouse canopy imagery to compute the Excess Green Index (ExG) and dynamically tune RL water demand.</p>
+
+      <form id="cvForm" class="cv-form">
+        <input type="file" id="cropImageInput" accept="image/*" required />
+        <button type="submit" class="btn btn-primary">Analyze Crop Health</button>
+      </form>
+
+      <div class="cv-result-box">
+        <div>
+          <span class="label">Crop Stress Index:</span>
+          <strong id="stressVal">0.15</strong> / 1.00
+        </div>
+        <div>
+          <span class="label">Diagnosis:</span>
+          <strong id="healthLabel">Healthy Canopy</strong>
+        </div>
+      </div>
+    </section>
+
+    <!-- Telemetry Trend -->
+    <section class="card wide">
+      <h2>Telemetry Trend</h2>
+      <canvas id="historyChart" width="900" height="220"></canvas>
+      <div class="legend">
+        <span class="legend-item"><i class="dot dot-soil"></i> Soil Moisture %</span>
+        <span class="legend-item"><i class="dot dot-pwm"></i> Pump PWM %</span>
+        <span class="legend-item"><i class="dot dot-temp"></i> Temperature &deg;C</span>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span>Intelligent Solar Water Pump Controller</span>
+    <span>FastAPI + Q-Learning + ExG Computer Vision</span>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
