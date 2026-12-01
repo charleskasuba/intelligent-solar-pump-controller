@@ -1,6 +1,7 @@
 import io
 import math
 import os
+import threading
 import time
 from datetime import datetime
 from typing import Optional
@@ -117,6 +118,42 @@ system_state = {
 }
 
 
+# ==================== EVENT / ALERT LOG ====================
+GAP_THRESHOLD_S = 20
+MAX_EVENTS = 200
+
+_event_lock = threading.Lock()
+_event_seq = 0
+event_log = []
+_last_mode = None
+_last_lockout = None
+_last_packet_epoch = None
+
+
+def log_event(category: str, severity: str, title: str, detail: str = ""):
+    """Append a timestamped event to the in-memory alert log."""
+    global _event_seq
+
+    now = datetime.now()
+    with _event_lock:
+        _event_seq += 1
+        event_log.append({
+            "id": _event_seq,
+            "timestamp": now.isoformat(timespec="seconds"),
+            "time": now.strftime("%H:%M:%S"),
+            "date": now.strftime("%Y-%m-%d"),
+            "category": category,
+            "severity": severity,
+            "title": title,
+            "detail": detail,
+        })
+        if len(event_log) > MAX_EVENTS:
+            del event_log[:-MAX_EVENTS]
+
+
+log_event("system", "info", "System started", "FastAPI backend initialised.")
+
+
 # ==================== MODELS ====================
 class TelemetryPayload(BaseModel):
     soil_moisture: float
@@ -167,6 +204,7 @@ CHAT_SUGGESTIONS = [
     "Where is the farm located?",
     "Show me the analytics",
     "What do you recommend?",
+    "Show recent alerts",
 ]
 
 
@@ -355,6 +393,18 @@ def _chat_analytics():
     )
 
 
+def _chat_events():
+    with _event_lock:
+        recent = list(reversed(event_log))[:6]
+    if not recent:
+        return "There are no events in the log yet."
+    lines = "\n".join(
+        f"- [{e['time']}] {e['title']} ({e['severity']}, {e['category']})" for e in recent
+    )
+    return ("Recent events:\n" + lines +
+            "\nSee the Event & Alert Log card on the dashboard for the full feed.")
+
+
 def _chat_recommendations():
     recs = generate_recommendations()
     lines = "\n".join(f"- [{r['severity'].upper()}] {r['title']}: {r['detail']}" for r in recs)
@@ -422,6 +472,9 @@ CHAT_INTENTS = [
                   "troubleshoot", "trouble", "nan", "wrong", "stuck", "fault",
                   "calibrate", "calibration", "sensor"],
      "answer": _chat_troubleshoot},
+    {"keywords": ["event log", "alert log", "events", "event", "alerts", "alert",
+                  "what happened", "recent alerts", "notifications", "history"],
+     "answer": _chat_events},
     {"keywords": ["recommendation", "recommendations", "recommend", "advice",
                   "suggest", "suggestion", "what should i do", "what should we do"],
      "answer": _chat_recommendations},
@@ -625,16 +678,46 @@ def healthz():
 
 @app.post("/api/telemetry")
 def receive_telemetry(data: TelemetryPayload):
+    global _last_mode, _last_lockout, _last_packet_epoch
+
+    now_epoch = time.time()
+    if _last_packet_epoch is None:
+        log_event("telemetry", "success", "Telemetry link established",
+                  "First packet received from the controller.")
+    else:
+        gap = now_epoch - _last_packet_epoch
+        if gap > GAP_THRESHOLD_S:
+            log_event("telemetry", "warning",
+                      f"Telemetry gap of {int(round(gap))}s",
+                      "The controller stopped reporting and has now reconnected.")
+    _last_packet_epoch = now_epoch
+
     system_state["soil_moisture"] = round(data.soil_moisture, 1)
     system_state["temperature"] = round(data.temperature, 1)
     system_state["humidity"] = round(data.humidity, 1)
     system_state["main_tank_level"] = round(data.main_tank_level, 1)
     system_state["gh_tank_level"] = round(data.gh_tank_level, 1)
     system_state["pump_pwm"] = data.pump_pwm
-    system_state["mode"] = data.mode.upper()
-    system_state["safety_lockout"] = data.safety_lockout
     system_state["last_updated"] = datetime.now().strftime("%H:%M:%S")
-    system_state["last_telemetry_epoch"] = time.time()
+    system_state["last_telemetry_epoch"] = now_epoch
+
+    new_mode = data.mode.upper()
+    system_state["mode"] = new_mode
+    if _last_mode is not None and new_mode != _last_mode:
+        log_event("mode", "info", f"Mode changed to {new_mode}",
+                  "Controller reported a new control mode.")
+    _last_mode = new_mode
+
+    lockout = data.safety_lockout
+    system_state["safety_lockout"] = lockout
+    if lockout and _last_lockout is not True:
+        log_event("safety", "critical", "Safety lockout activated",
+                  f"Main tank {data.main_tank_level:.0f}%, greenhouse "
+                  f"{data.gh_tank_level:.0f}%. Pump stopped.")
+    elif not lockout and _last_lockout is True:
+        log_event("safety", "success", "Safety lockout cleared",
+                  "Tank conditions are safe; the pump may resume.")
+    _last_lockout = lockout
 
     target_m = calculate_dynamic_target_moisture(
         data.temperature, data.humidity, system_state["crop_stress_index"]
@@ -700,12 +783,44 @@ def chat(msg: ChatMessage):
 
 @app.post("/api/control")
 def update_control(cmd: ControlCommand):
-    system_state["mode"] = cmd.mode.upper()
+    global _last_mode
+
+    previous_mode = system_state["mode"]
+    previous_manual = system_state["manual_pwm"]
+    previous_solar = system_state["solar_irradiance"]
+
+    new_mode = cmd.mode.upper()
+    system_state["mode"] = new_mode
     if cmd.manual_pwm is not None:
         system_state["manual_pwm"] = max(0, min(255, cmd.manual_pwm))
     if cmd.solar_irradiance is not None:
         system_state["solar_irradiance"] = max(0.0, min(1200.0, cmd.solar_irradiance))
+
+    if new_mode != previous_mode:
+        log_event("mode", "info", f"Mode set to {new_mode}",
+                  f"Changed from {previous_mode} on the dashboard.")
+        _last_mode = new_mode
+
+    if (cmd.manual_pwm is not None and new_mode == "MANUAL"
+            and system_state["manual_pwm"] != previous_manual):
+        pct = round(system_state["manual_pwm"] / 255.0 * 100)
+        log_event("control", "info", f"Manual pump speed set to {pct}%",
+                  f"PWM {system_state['manual_pwm']}/255 requested from the dashboard.")
+
+    if cmd.solar_irradiance is not None and system_state["solar_irradiance"] != previous_solar:
+        log_event("control", "info", "Solar forecast updated",
+                  f"Simulated irradiance set to {system_state['solar_irradiance']:.0f} W/m2.")
+
     return {"status": "updated", "state": system_state}
+
+
+@app.get("/api/events")
+def get_events(limit: int = 50):
+    with _event_lock:
+        total = len(event_log)
+        items = list(reversed(event_log))
+    limit = max(1, min(limit, MAX_EVENTS))
+    return {"count": total, "events": items[:limit]}
 
 
 @app.post("/api/analyze-crop")
@@ -741,6 +856,16 @@ async def analyze_crop_image(file: UploadFile = File(...)):
     system_state["target_moisture"] = calculate_dynamic_target_moisture(
         system_state["temperature"], system_state["humidity"], stress_index
     )
+
+    if stress_index >= 0.65:
+        cv_severity = "critical"
+    elif stress_index >= 0.3:
+        cv_severity = "warning"
+    else:
+        cv_severity = "success"
+    log_event("cv", cv_severity, f"Crop analysis: {label}",
+              f"Stress index {stress_index:.2f} (mean ExG {mean_exg:.3f}); "
+              f"target moisture now {system_state['target_moisture']:.1f}%.")
 
     return {
         "crop_stress_index": stress_index,

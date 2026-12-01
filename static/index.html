@@ -170,6 +170,28 @@
       </ul>
     </section>
 
+    <!-- Event & Alert Log -->
+    <section class="card wide">
+      <h2>Event &amp; Alert Log</h2>
+      <div class="event-filters">
+        <button class="chip-btn active" type="button" data-filter="all">All</button>
+        <button class="chip-btn" type="button" data-filter="safety">Safety</button>
+        <button class="chip-btn" type="button" data-filter="mode">Mode</button>
+        <button class="chip-btn" type="button" data-filter="control">Control</button>
+        <button class="chip-btn" type="button" data-filter="cv">Crop CV</button>
+        <button class="chip-btn" type="button" data-filter="telemetry">Telemetry</button>
+      </div>
+      <ul id="eventLog" class="event-log">
+        <li class="event-item ev-info">
+          <span class="ev-time">--:--:--</span>
+          <div class="ev-main">
+            <span class="ev-title">Loading event log...</span>
+            <span class="ev-detail">Timestamped safety, mode, SMS and telemetry events will appear here.</span>
+          </div>
+        </li>
+      </ul>
+    </section>
+
     <!-- Telemetry Trend -->
     <section class="card wide">
       <h2>Telemetry Trend</h2>

@@ -4,7 +4,7 @@ Three-tier AgriTech system for a solar-powered DC irrigation pump with:
 
 - **ESP32 firmware** — capacitive soil moisture, DHT22, dual ultrasonic tank levels, MOSFET PWM pump drive, SIM800L SMS control, hardware dry-run/overflow interlocks, Wi-Fi sync with the backend.
 - **FastAPI backend** — tabular **Q-Learning** irrigation policy, **ExG computer-vision** crop-stress analyzer, dynamic moisture targeting, solar-irradiance forecast proxy, REST APIs.
-- **Dashboard** — responsive vanilla HTML/CSS/JS control center with live gauges, tank visualizers, telemetry trend chart, **system analytics**, **severity-ranked recommendations**, manual/RL overrides, a crop-image uploader, a live-GPS OpenStreetMap, and a programmed **AI chatbot** for feature-phone-style Q&A.
+- **Dashboard** — responsive vanilla HTML/CSS/JS control center with live gauges, tank visualizers, telemetry trend chart, **system analytics**, **severity-ranked recommendations**, a filterable **timestamped event/alert log**, manual/RL overrides, a crop-image uploader, a live-GPS OpenStreetMap, and a programmed **AI chatbot** for feature-phone-style Q&A.
 
 ## Project structure
 
@@ -47,6 +47,7 @@ Open http://localhost:8000
 | GET    | `/api/location`   | Farm coordinates used by the map      |
 | GET    | `/api/analytics`  | Rolling analytics (efficiency, runtime, trends, water saving) |
 | GET    | `/api/recommendations` | Actionable recommendations with severity |
+| GET    | `/api/events`     | Timestamped event/alert log (`?limit=50`) |
 
 ## Deploy to Render
 
@@ -91,6 +92,19 @@ The backend keeps a rolling telemetry window and computes (`/api/analytics`):
 - Telemetry age (staleness)
 
 `/api/recommendations` turns those metrics into severity-ranked actions (`critical`, `warning`, `info`, `success`) covering safety lockouts, low tanks, dry/over-wet soil, heat stress, crop stress, solar windows, water rationing, stale telemetry and fallback guidance. Both are shown as dashboard cards and can also be asked via the chatbot.
+
+### Event & alert log
+
+The backend records timestamped events (`/api/events`, newest first, capped at 200):
+
+- **Safety** — lockout activated/cleared
+- **Mode** — mode changes reported by the controller or set on the dashboard
+- **Control** — manual pump speed and solar-forecast overrides
+- **Crop CV** — every image analysis result with its stress index
+- **Telemetry** — link established and gaps longer than 20 s
+- **System** — backend startup
+
+The dashboard **Event & Alert Log** card is filterable by category and refreshes every 5 s. Ask the chatbot "show recent alerts" for a summary.
 
 > Free Render instances sleep after inactivity. The first request after idling can take ~30-60s; the ESP32 firmware uses an 8s HTTP timeout and its local edge fallback so the pump keeps running safely while the backend wakes.
 

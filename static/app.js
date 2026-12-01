@@ -499,6 +499,88 @@ function renderRecommendations(recs) {
   });
 }
 
+let currentEventFilter = "all";
+let cachedEvents = [];
+
+async function fetchEvents() {
+  try {
+    const res = await fetch(`${API_BASE}/api/events?limit=100`);
+    const data = await res.json();
+    cachedEvents = data.events || [];
+    renderEvents();
+  } catch (err) {
+    console.error("Failed to fetch events:", err);
+  }
+}
+
+function renderEvents() {
+  const list = document.getElementById("eventLog");
+  if (!list) return;
+
+  const events =
+    currentEventFilter === "all"
+      ? cachedEvents
+      : cachedEvents.filter((e) => e.category === currentEventFilter);
+
+  list.innerHTML = "";
+
+  if (!events.length) {
+    const li = document.createElement("li");
+    li.className = "event-item ev-info";
+    const t = document.createElement("span");
+    t.className = "ev-time";
+    t.textContent = "--:--:--";
+    const main = document.createElement("div");
+    main.className = "ev-main";
+    const title = document.createElement("span");
+    title.className = "ev-title";
+    title.textContent = "No events in this filter";
+    main.appendChild(title);
+    li.append(t, main);
+    list.appendChild(li);
+    return;
+  }
+
+  events.forEach((event) => {
+    const li = document.createElement("li");
+    li.className = `event-item ev-${event.severity}`;
+
+    const time = document.createElement("span");
+    time.className = "ev-time";
+    time.textContent = event.time;
+    time.title = event.timestamp;
+
+    const main = document.createElement("div");
+    main.className = "ev-main";
+    const title = document.createElement("span");
+    title.className = "ev-title";
+    title.textContent = event.title;
+    main.appendChild(title);
+    if (event.detail) {
+      const detail = document.createElement("span");
+      detail.className = "ev-detail";
+      detail.textContent = event.detail;
+      main.appendChild(detail);
+    }
+
+    const cat = document.createElement("span");
+    cat.className = "ev-cat";
+    cat.textContent = event.category;
+
+    li.append(time, main, cat);
+    list.appendChild(li);
+  });
+}
+
+document.querySelectorAll(".chip-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".chip-btn").forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+    currentEventFilter = btn.dataset.filter;
+    renderEvents();
+  });
+});
+
 async function loadChatSuggestions() {
   try {
     const res = await fetch(`${API_BASE}/api/chat`, {
@@ -515,6 +597,8 @@ async function loadChatSuggestions() {
 
 setInterval(fetchSystemState, 2000);
 setInterval(fetchInsights, 5000);
+setInterval(fetchEvents, 5000);
 fetchSystemState();
 fetchInsights();
+fetchEvents();
 loadChatSuggestions();

@@ -375,6 +375,103 @@ input[type="range"] {
 .rec-success { border-left-color: var(--primary); }
 .rec-success .rec-badge { background: rgba(16, 185, 129, 0.2); color: #34d399; }
 
+/* ==================== Event & Alert Log ==================== */
+.event-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.chip-btn {
+  background: #0f172a;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  border-radius: 14px;
+  padding: 5px 11px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.chip-btn:hover {
+  color: var(--text);
+  border-color: #64748b;
+}
+
+.chip-btn.active {
+  color: #06281e;
+  background: var(--primary);
+  border-color: var(--primary);
+}
+
+.event-log {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 340px;
+  overflow-y: auto;
+}
+
+.event-item {
+  display: flex;
+  gap: 12px;
+  padding: 9px 12px;
+  background: #0f172a;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--border);
+  border-radius: 8px;
+  font-size: 0.82rem;
+}
+
+.ev-time {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.72rem;
+  white-space: nowrap;
+  padding-top: 2px;
+}
+
+.ev-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ev-title {
+  font-weight: 600;
+}
+
+.ev-detail {
+  color: var(--muted);
+  font-size: 0.76rem;
+  line-height: 1.35;
+}
+
+.ev-cat {
+  align-self: flex-start;
+  font-size: 0.58rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 1px 6px;
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.ev-critical { border-left-color: var(--danger); }
+.ev-critical .ev-title { color: #f87171; }
+.ev-warning { border-left-color: var(--warning); }
+.ev-warning .ev-title { color: #fbbf24; }
+.ev-success { border-left-color: var(--primary); }
+.ev-success .ev-title { color: #34d399; }
+.ev-info { border-left-color: var(--accent); }
+.ev-info .ev-title { color: #60a5fa; }
+
 .footer {
   display: flex;
   justify-content: space-between;
