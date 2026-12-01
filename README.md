@@ -58,18 +58,20 @@ Open http://localhost:8000
 3. After deploy, note your URL: `https://<your-app>.onrender.com`.
 4. Point the firmware at `https://<your-app>.onrender.com/api/telemetry`.
 
-### Farm location
+### Farm location (live browser GPS)
 
-The map reads its position from environment variables (defaults set in `render.yaml`):
+The **Farm Location** map uses the browser **Geolocation API** (`navigator.geolocation.watchPosition`), so it shows the user's live position with an accuracy circle and updates continuously. Browsers only allow geolocation on **HTTPS or localhost** — Render serves HTTPS, so it works there. The user must grant location permission.
+
+Click **Use my live location** to re-request/re-center. If geolocation is denied or unavailable, the map falls back to the configured farm reference:
 
 | Variable        | Default              | Meaning                    |
 |-----------------|----------------------|----------------------------|
-| `FARM_NAME`     | `Lusaka Farm, Zambia`| Label shown on the map     |
-| `FARM_LAT`      | `-15.3875`           | Latitude                   |
-| `FARM_LON`      | `28.3228`            | Longitude                  |
-| `FARM_RADIUS_M` | `750`                | Highlight circle radius (m)|
+| `FARM_NAME`     | `Lusaka Farm, Zambia`| Fallback label             |
+| `FARM_LAT`      | `-15.3875`           | Fallback latitude          |
+| `FARM_LON`      | `28.3228`            | Fallback longitude         |
+| `FARM_RADIUS_M` | `750`                | Fallback circle radius (m) |
 
-Change these in Render → Environment to map your real farm.
+Set these in Render → Environment if you want a specific default reference.
 
 ### Programmed chatbot
 

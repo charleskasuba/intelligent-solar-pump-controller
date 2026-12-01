@@ -316,6 +316,30 @@ input[type="range"] {
   margin-top: 10px;
 }
 
+.map-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+.map-footer #farmLocationLabel {
+  margin-top: 0;
+  flex: 1;
+  min-width: 220px;
+}
+
+.map-footer .btn {
+  margin-top: 0;
+}
+
+.map-wrap .leaflet-popup-content {
+  margin: 8px 10px;
+  font-size: 0.82rem;
+}
+
 /* ==================== AI Chatbot ==================== */
 .hidden {
   display: none !important;

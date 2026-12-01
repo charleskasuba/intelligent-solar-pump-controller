@@ -18,10 +18,19 @@ const chatMessages = document.getElementById("chatMessages");
 const chatSuggestions = document.getElementById("chatSuggestions");
 const chatForm = document.getElementById("chatForm");
 const chatInput = document.getElementById("chatInput");
+const locateBtn = document.getElementById("locateBtn");
 
 let currentMode = "AUTO";
-let farmMap = null;
 let chatOpened = false;
+
+let farmMap = null;
+let backendLocation = null;
+let backendMarker = null;
+let backendCircle = null;
+let liveMarker = null;
+let liveCircle = null;
+let geoWatchId = null;
+let geoStarted = false;
 
 async function fetchSystemState() {
   try {
@@ -87,33 +96,129 @@ async function fetchSystemState() {
 
 function initFarmMap(location) {
   const el = document.getElementById("farmMap");
+  if (!el || !location || !window.L) return;
+
+  backendLocation = {
+    name: location.name || "Farm location",
+    lat: Number(location.lat),
+    lon: Number(location.lon),
+    radius_m: Number(location.radius_m) || 750,
+  };
+  if (Number.isNaN(backendLocation.lat) || Number.isNaN(backendLocation.lon)) return;
+
+  if (!farmMap) {
+    farmMap = L.map(el, { scrollWheelZoom: false, zoomControl: true }).setView(
+      [backendLocation.lat, backendLocation.lon],
+      13
+    );
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 19,
+      attribution: "&copy; OpenStreetMap contributors",
+    }).addTo(farmMap);
+
+    backendMarker = L.circleMarker([backendLocation.lat, backendLocation.lon], {
+      radius: 7,
+      color: "#3b82f6",
+      fillColor: "#3b82f6",
+      fillOpacity: 0.9,
+      weight: 2,
+    })
+      .addTo(farmMap)
+      .bindPopup(backendLocation.name);
+
+    backendCircle = L.circle([backendLocation.lat, backendLocation.lon], {
+      radius: backendLocation.radius_m,
+      color: "#3b82f6",
+      fillColor: "#3b82f6",
+      fillOpacity: 0.08,
+      weight: 1,
+    }).addTo(farmMap);
+
+    setTimeout(() => farmMap.invalidateSize(), 250);
+    window.addEventListener("resize", () => farmMap && farmMap.invalidateSize());
+  }
+
+  if (!geoStarted) {
+    geoStarted = true;
+    startLiveLocation();
+  }
+}
+
+function startLiveLocation() {
   const label = document.getElementById("farmLocationLabel");
-  if (!el || !location) return;
+  if (!navigator.geolocation) {
+    showBackendLocationLabel("Browser geolocation is not supported.");
+    return;
+  }
 
-  const lat = Number(location.lat);
-  const lon = Number(location.lon);
-  const name = location.name || "Farm location";
-  label.textContent = `${name} — ${lat.toFixed(4)}, ${lon.toFixed(4)}`;
+  if (geoWatchId !== null) navigator.geolocation.clearWatch(geoWatchId);
 
-  if (farmMap || !window.L || Number.isNaN(lat) || Number.isNaN(lon)) return;
+  geoWatchId = navigator.geolocation.watchPosition(
+    onLivePosition,
+    onLivePositionError,
+    { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }
+  );
+}
 
-  farmMap = L.map(el, { scrollWheelZoom: false }).setView([lat, lon], 13);
-  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-    maxZoom: 19,
-    attribution: "&copy; OpenStreetMap contributors",
-  }).addTo(farmMap);
+function onLivePosition(position) {
+  if (!farmMap) return;
+  const { latitude: lat, longitude: lon, accuracy } = position.coords;
+  const label = document.getElementById("farmLocationLabel");
 
-  L.marker([lat, lon]).addTo(farmMap).bindPopup(name).openPopup();
-  L.circle([lat, lon], {
-    radius: Number(location.radius_m) || 750,
-    color: "#10b981",
-    fillColor: "#10b981",
-    fillOpacity: 0.12,
-    weight: 2,
-  }).addTo(farmMap);
+  if (!liveMarker) {
+    liveMarker = L.circleMarker([lat, lon], {
+      radius: 9,
+      color: "#10b981",
+      fillColor: "#10b981",
+      fillOpacity: 1,
+      weight: 3,
+    })
+      .addTo(farmMap)
+      .bindPopup("Your live location");
+    liveCircle = L.circle([lat, lon], {
+      radius: Math.max(accuracy || 0, 5),
+      color: "#10b981",
+      fillColor: "#10b981",
+      fillOpacity: 0.15,
+      weight: 1,
+    }).addTo(farmMap);
+    farmMap.setView([lat, lon], 16);
+  } else {
+    liveMarker.setLatLng([lat, lon]);
+    liveCircle.setLatLng([lat, lon]).setRadius(Math.max(accuracy || 0, 5));
+  }
 
-  setTimeout(() => farmMap.invalidateSize(), 250);
-  window.addEventListener("resize", () => farmMap && farmMap.invalidateSize());
+  const time = new Date(position.timestamp).toLocaleTimeString();
+  label.textContent =
+    `Live location: ${lat.toFixed(5)}, ${lon.toFixed(5)} ` +
+    `(±${Math.round(accuracy || 0)} m) — updated ${time}`;
+}
+
+function onLivePositionError(error) {
+  let reason = "Location unavailable.";
+  if (error.code === error.PERMISSION_DENIED) {
+    reason = "Location permission denied. Allow location access to see your live position.";
+  } else if (error.code === error.POSITION_UNAVAILABLE) {
+    reason = "Live location unavailable on this device.";
+  } else if (error.code === error.TIMEOUT) {
+    reason = "Location request timed out.";
+  }
+  showBackendLocationLabel(reason);
+}
+
+function showBackendLocationLabel(reason) {
+  const label = document.getElementById("farmLocationLabel");
+  if (!backendLocation) {
+    label.textContent = reason;
+    return;
+  }
+  label.textContent =
+    `${reason} Showing farm reference: ${backendLocation.name} ` +
+    `(${backendLocation.lat.toFixed(4)}, ${backendLocation.lon.toFixed(4)}).`;
+  if (farmMap) {
+    farmMap.setView([backendLocation.lat, backendLocation.lon], 14);
+    if (backendMarker) backendMarker.openPopup();
+  }
 }
 
 function addChatMessage(text, role) {
@@ -176,6 +281,22 @@ function openChat() {
 
 function closeChat() {
   chatPanel.classList.add("hidden");
+}
+
+if (locateBtn) {
+  locateBtn.addEventListener("click", () => {
+    const label = document.getElementById("farmLocationLabel");
+    if (!navigator.geolocation) {
+      label.textContent = "Browser geolocation is not supported.";
+      return;
+    }
+    label.textContent = "Requesting your live location...";
+    if (liveMarker && farmMap) {
+      farmMap.setView(liveMarker.getLatLng(), 16);
+      liveMarker.openPopup();
+    }
+    startLiveLocation();
+  });
 }
 
 chatToggle.addEventListener("click", () => {
