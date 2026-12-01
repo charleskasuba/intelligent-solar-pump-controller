@@ -11,7 +11,17 @@ const solarLabel = document.getElementById("solarLabel");
 const cvForm = document.getElementById("cvForm");
 const historyChart = document.getElementById("historyChart");
 
+const chatToggle = document.getElementById("chatToggle");
+const chatClose = document.getElementById("chatClose");
+const chatPanel = document.getElementById("chatPanel");
+const chatMessages = document.getElementById("chatMessages");
+const chatSuggestions = document.getElementById("chatSuggestions");
+const chatForm = document.getElementById("chatForm");
+const chatInput = document.getElementById("chatInput");
+
 let currentMode = "AUTO";
+let farmMap = null;
+let chatOpened = false;
 
 async function fetchSystemState() {
   try {
@@ -69,10 +79,114 @@ async function fetchSystemState() {
     }
 
     drawHistory(data.history || []);
+    if (data.location) initFarmMap(data.location);
   } catch (err) {
     console.error("Failed to fetch state:", err);
   }
 }
+
+function initFarmMap(location) {
+  const el = document.getElementById("farmMap");
+  const label = document.getElementById("farmLocationLabel");
+  if (!el || !location) return;
+
+  const lat = Number(location.lat);
+  const lon = Number(location.lon);
+  const name = location.name || "Farm location";
+  label.textContent = `${name} — ${lat.toFixed(4)}, ${lon.toFixed(4)}`;
+
+  if (farmMap || !window.L || Number.isNaN(lat) || Number.isNaN(lon)) return;
+
+  farmMap = L.map(el, { scrollWheelZoom: false }).setView([lat, lon], 13);
+  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19,
+    attribution: "&copy; OpenStreetMap contributors",
+  }).addTo(farmMap);
+
+  L.marker([lat, lon]).addTo(farmMap).bindPopup(name).openPopup();
+  L.circle([lat, lon], {
+    radius: Number(location.radius_m) || 750,
+    color: "#10b981",
+    fillColor: "#10b981",
+    fillOpacity: 0.12,
+    weight: 2,
+  }).addTo(farmMap);
+
+  setTimeout(() => farmMap.invalidateSize(), 250);
+  window.addEventListener("resize", () => farmMap && farmMap.invalidateSize());
+}
+
+function addChatMessage(text, role) {
+  const bubble = document.createElement("div");
+  bubble.className = `msg ${role}`;
+  bubble.textContent = text;
+  chatMessages.appendChild(bubble);
+  chatMessages.scrollTop = chatMessages.scrollHeight;
+  return bubble;
+}
+
+function renderChatSuggestions(suggestions) {
+  chatSuggestions.innerHTML = "";
+  (suggestions || []).forEach((question) => {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "chat-chip";
+    chip.textContent = question;
+    chip.addEventListener("click", () => sendChat(question));
+    chatSuggestions.appendChild(chip);
+  });
+}
+
+async function sendChat(message) {
+  const text = (message || "").trim();
+  if (!text) return;
+
+  addChatMessage(text, "user");
+  chatInput.value = "";
+
+  const pending = addChatMessage("Thinking...", "bot");
+
+  try {
+    const res = await fetch(`${API_BASE}/api/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: text }),
+    });
+    const data = await res.json();
+    pending.textContent = data.reply;
+    chatMessages.scrollTop = chatMessages.scrollHeight;
+    if (data.suggestions) renderChatSuggestions(data.suggestions);
+  } catch (err) {
+    pending.textContent = "Sorry, I could not reach the assistant. Is the backend running?";
+    console.error("Chat failed:", err);
+  }
+}
+
+function openChat() {
+  chatPanel.classList.remove("hidden");
+  if (!chatOpened) {
+    chatOpened = true;
+    addChatMessage(
+      "Hello! I am the Solar Pump Assistant. Ask me a programmed question about the pump, tanks, solar power, crops, SMS commands or the farm location.",
+      "bot"
+    );
+  }
+  chatInput.focus();
+}
+
+function closeChat() {
+  chatPanel.classList.add("hidden");
+}
+
+chatToggle.addEventListener("click", () => {
+  if (chatPanel.classList.contains("hidden")) openChat();
+  else closeChat();
+});
+chatClose.addEventListener("click", closeChat);
+chatForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  sendChat(chatInput.value);
+});
 
 async function sendControlCommand(payload) {
   try {
@@ -193,9 +307,20 @@ cvForm.addEventListener("submit", async (e) => {
   fetchSystemState();
 });
 
-window.addEventListener("resize", () => {
-  fetchSystemState();
-});
+async function loadChatSuggestions() {
+  try {
+    const res = await fetch(`${API_BASE}/api/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: "" }),
+    });
+    const data = await res.json();
+    renderChatSuggestions(data.suggestions);
+  } catch (err) {
+    console.error("Failed to load chat suggestions:", err);
+  }
+}
 
 setInterval(fetchSystemState, 2000);
 fetchSystemState();
+loadChatSuggestions();

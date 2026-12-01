@@ -10,3 +10,11 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.4
+      - key: FARM_NAME
+        value: Lusaka Farm, Zambia
+      - key: FARM_LAT
+        value: "-15.3875"
+      - key: FARM_LON
+        value: "28.3228"
+      - key: FARM_RADIUS_M
+        value: "750"

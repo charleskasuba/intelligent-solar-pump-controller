@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Intelligent Solar Pump Controller | Zambia AgriTech</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -128,6 +129,13 @@
         <span class="legend-item"><i class="dot dot-temp"></i> Temperature &deg;C</span>
       </div>
     </section>
+
+    <!-- Farm Location Map -->
+    <section class="card wide">
+      <h2>Farm Location</h2>
+      <div id="farmMap" class="map-wrap"></div>
+      <p class="sub" id="farmLocationLabel">Loading location...</p>
+    </section>
   </main>
 
   <footer class="footer">
@@ -135,6 +143,22 @@
     <span>FastAPI + Q-Learning + ExG Computer Vision</span>
   </footer>
 
+  <!-- Programmed AI Chatbot -->
+  <button id="chatToggle" class="chat-toggle" type="button">Ask AI</button>
+  <section id="chatPanel" class="chat-panel hidden" aria-label="Farm assistant chat">
+    <div class="chat-header">
+      <span>Farm Assistant</span>
+      <button id="chatClose" class="chat-close" type="button" aria-label="Close chat">&times;</button>
+    </div>
+    <div id="chatMessages" class="chat-messages"></div>
+    <div id="chatSuggestions" class="chat-suggestions"></div>
+    <form id="chatForm" class="chat-input-row">
+      <input id="chatInput" type="text" placeholder="Ask about status, tanks, pump, crops..." autocomplete="off" />
+      <button type="submit" class="btn btn-primary">Send</button>
+    </form>
+  </section>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

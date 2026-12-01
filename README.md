@@ -4,7 +4,7 @@ Three-tier AgriTech system for a solar-powered DC irrigation pump with:
 
 - **ESP32 firmware** — capacitive soil moisture, DHT22, dual ultrasonic tank levels, MOSFET PWM pump drive, SIM800L SMS control, hardware dry-run/overflow interlocks, Wi-Fi sync with the backend.
 - **FastAPI backend** — tabular **Q-Learning** irrigation policy, **ExG computer-vision** crop-stress analyzer, dynamic moisture targeting, solar-irradiance forecast proxy, REST APIs.
-- **Dashboard** — responsive vanilla HTML/CSS/JS control center with live gauges, tank visualizers, telemetry trend chart, manual/RL overrides, and a crop-image uploader.
+- **Dashboard** — responsive vanilla HTML/CSS/JS control center with live gauges, tank visualizers, telemetry trend chart, manual/RL overrides, a crop-image uploader, an OpenStreetMap farm-location map, and a programmed **AI chatbot** for feature-phone-style Q&A.
 
 ## Project structure
 
@@ -43,8 +43,12 @@ Open http://localhost:8000
 | GET    | `/api/state`      | Full system state for the dashboard  |
 | POST   | `/api/control`    | Set mode / manual PWM / solar value   |
 | POST   | `/api/analyze-crop` | Upload image, get crop stress index |
+| POST   | `/api/chat`       | Programmed Q&A chatbot (keyword intents + live answers) |
+| GET    | `/api/location`   | Farm coordinates used by the map      |
 
 ## Deploy to Render
+
+> **Python version:** Render now defaults to Python 3.14, where the pinned `numpy`/`pillow`/`pydantic` versions have no prebuilt wheels and the build fails compiling Rust. This repo includes a `.python-version` file (`3.12.4`) so Render installs Python 3.12. If you still see `Using Python version 3.14`, add a `PYTHON_VERSION=3.12.4` environment variable to the service and redeploy.
 
 1. Push this repository to GitHub.
 2. In Render, choose **New + → Blueprint** and select this repo (it reads `render.yaml`), or create a **Web Service** manually:
@@ -53,6 +57,23 @@ Open http://localhost:8000
    - **Start command:** `uvicorn app:app --host 0.0.0.0 --port $PORT`
 3. After deploy, note your URL: `https://<your-app>.onrender.com`.
 4. Point the firmware at `https://<your-app>.onrender.com/api/telemetry`.
+
+### Farm location
+
+The map reads its position from environment variables (defaults set in `render.yaml`):
+
+| Variable        | Default              | Meaning                    |
+|-----------------|----------------------|----------------------------|
+| `FARM_NAME`     | `Lusaka Farm, Zambia`| Label shown on the map     |
+| `FARM_LAT`      | `-15.3875`           | Latitude                   |
+| `FARM_LON`      | `28.3228`            | Longitude                  |
+| `FARM_RADIUS_M` | `750`                | Highlight circle radius (m)|
+
+Change these in Render → Environment to map your real farm.
+
+### Programmed chatbot
+
+The floating **Ask AI** button opens a rule-based assistant (`/api/chat`). It matches keyword intents and answers with live telemetry where useful. Topics include system status, soil, tanks, pump/PWM, safety lockouts, solar, AUTO/RL mode, manual overrides, SMS commands, crop-health CV, Wi-Fi/offline behaviour, troubleshooting and farm location. Suggested questions appear as clickable chips.
 
 > Free Render instances sleep after inactivity. The first request after idling can take ~30-60s; the ESP32 firmware uses an 8s HTTP timeout and its local edge fallback so the pump keeps running safely while the backend wakes.
 
