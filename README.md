@@ -147,3 +147,7 @@ Board: **ESP32 Dev Module** (Arduino ESP32 core 3.x; `ledcAttach`/`ledcWrite`).
 
 - Backend state is in-memory; restarting the service resets telemetry (fine for a free demo).
 - Never commit real Wi-Fi credentials or phone numbers. Keep them as placeholders or use a private `secrets.h`.
+
+## Credits
+
+Developed by **Julius Ngongola, Aggrey, Martin Mwila, Aaron Mwale** — CBU Students.

@@ -46,6 +46,14 @@ h1 {
   margin-top: 4px;
 }
 
+.credits {
+  font-size: 0.76rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--accent);
+  margin-bottom: 6px;
+}
+
 .status-badges {
   display: flex;
   align-items: center;
