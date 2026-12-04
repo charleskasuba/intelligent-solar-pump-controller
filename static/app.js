@@ -32,30 +32,68 @@ let liveCircle = null;
 let geoWatchId = null;
 let geoStarted = false;
 
+function isNum(value) {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function pctText(value) {
+  return isNum(value) ? `${value}%` : "--%";
+}
+
 async function fetchSystemState() {
   try {
     const res = await fetch(`${API_BASE}/api/state`);
     const data = await res.json();
 
-    document.getElementById("soilVal").textContent = `${data.soil_moisture}%`;
-    document.getElementById("targetMoistureVal").textContent = `${data.target_moisture}%`;
-    document.getElementById("tempVal").textContent = `${data.temperature} °C`;
-    document.getElementById("humVal").textContent = `${data.humidity}%`;
-    document.getElementById("syncTime").textContent = `Last sync: ${data.last_updated}`;
+    const hasTelemetry = !!data.has_telemetry;
 
-    document.getElementById("mainTankVal").textContent = `${data.main_tank_level}%`;
-    document.getElementById("mainTankFill").style.height = `${data.main_tank_level}%`;
+    // Device connectivity badge
+    const deviceBadge = document.getElementById("deviceBadge");
+    if (!hasTelemetry) {
+      deviceBadge.textContent = "Device: waiting";
+      deviceBadge.className = "badge badge-neutral";
+    } else {
+      const age = isNum(data.last_telemetry_epoch)
+        ? Math.max(0, Math.round(Date.now() / 1000 - data.last_telemetry_epoch))
+        : null;
+      if (age !== null && age > 20) {
+        deviceBadge.textContent = `Device: stale (${age}s)`;
+        deviceBadge.className = "badge badge-manual";
+      } else {
+        deviceBadge.textContent = "Device: live";
+        deviceBadge.className = "badge badge-ok";
+      }
+    }
 
-    document.getElementById("ghTankVal").textContent = `${data.gh_tank_level}%`;
-    document.getElementById("ghTankFill").style.height = `${data.gh_tank_level}%`;
+    // Telemetry (ESP32 only; "--" until the first packet arrives)
+    document.getElementById("soilVal").textContent = pctText(data.soil_moisture);
+    document.getElementById("targetMoistureVal").textContent = pctText(data.target_moisture);
+    document.getElementById("tempVal").textContent = isNum(data.temperature)
+      ? `${data.temperature} °C` : "-- °C";
+    document.getElementById("humVal").textContent = pctText(data.humidity);
+    document.getElementById("syncTime").textContent = hasTelemetry && data.last_updated
+      ? `Last sync: ${data.last_updated}`
+      : "Waiting for ESP32 telemetry...";
 
-    const pwmPct = Math.round((data.pump_pwm / 255) * 100);
-    document.getElementById("pwmPctVal").textContent = `${pwmPct}%`;
-    document.getElementById("pwmRawVal").textContent = data.pump_pwm;
+    const mainTank = isNum(data.main_tank_level) ? data.main_tank_level : 0;
+    document.getElementById("mainTankVal").textContent = pctText(data.main_tank_level);
+    document.getElementById("mainTankFill").style.height = `${mainTank}%`;
+
+    const ghTank = isNum(data.gh_tank_level) ? data.gh_tank_level : 0;
+    document.getElementById("ghTankVal").textContent = pctText(data.gh_tank_level);
+    document.getElementById("ghTankFill").style.height = `${ghTank}%`;
+
+    const hasPwm = isNum(data.pump_pwm);
+    const pwmPct = hasPwm ? Math.round((data.pump_pwm / 255) * 100) : 0;
+    document.getElementById("pwmPctVal").textContent = hasPwm ? `${pwmPct}%` : "--%";
+    document.getElementById("pwmRawVal").textContent = hasPwm ? data.pump_pwm : "--";
     document.getElementById("pwmBar").style.width = `${pwmPct}%`;
 
     const lockoutBadge = document.getElementById("lockoutBadge");
-    if (data.safety_lockout) {
+    if (!hasTelemetry) {
+      lockoutBadge.textContent = "Safety: --";
+      lockoutBadge.className = "badge badge-neutral";
+    } else if (data.safety_lockout) {
       lockoutBadge.textContent = "SAFETY LOCKOUT ACTIVE";
       lockoutBadge.className = "badge badge-danger";
     } else {
@@ -79,10 +117,12 @@ async function fetchSystemState() {
       manualControls.classList.remove("disabled-panel");
     }
 
-    document.getElementById("stressVal").textContent = Number(data.crop_stress_index).toFixed(2);
-    document.getElementById("healthLabel").textContent = data.crop_health_label;
+    document.getElementById("stressVal").textContent = isNum(data.crop_stress_index)
+      ? Number(data.crop_stress_index).toFixed(2) : "--";
+    document.getElementById("healthLabel").textContent =
+      data.crop_health_label || "No analysis yet";
 
-    if (data.solar_irradiance != null) {
+    if (isNum(data.solar_irradiance)) {
       solarSlider.value = Math.round(data.solar_irradiance);
       solarLabel.textContent = Math.round(data.solar_irradiance);
     }
@@ -447,21 +487,25 @@ function renderAnalytics(a) {
     const el = document.getElementById(id);
     if (el) el.textContent = value;
   };
-  set("effScore", a.efficiency_score);
-  set("runtimeVal", `${a.pump_runtime_pct}%`);
-  set("avgSoil", `${a.avg_soil}%`);
-  set("soilTrend", a.soil_trend);
-  set("waterSave", `${a.water_saving_pct}%`);
-  set("avgTank", `${a.avg_main_tank}%`);
-  set("minTank", `${a.min_main_tank}%`);
+  set("effScore", isNum(a.efficiency_score) ? a.efficiency_score : "--");
+  set("runtimeVal", isNum(a.pump_runtime_pct) ? `${a.pump_runtime_pct}%` : "--%");
+  set("avgSoil", isNum(a.avg_soil) ? `${a.avg_soil}%` : "--%");
+  set("soilTrend", a.soil_trend || "waiting");
+  set("waterSave", isNum(a.water_saving_pct) ? `${a.water_saving_pct}%` : "--%");
+  set("avgTank", isNum(a.avg_main_tank) ? `${a.avg_main_tank}%` : "--%");
+  set("minTank", isNum(a.min_main_tank) ? `${a.min_main_tank}%` : "--%");
   set("telemetryAge", a.telemetry_age_s == null ? "awaiting" : `${a.telemetry_age_s}s`);
 
   const effEl = document.getElementById("effScore");
   if (effEl) {
-    effEl.style.color =
-      a.efficiency_score >= 75 ? "var(--primary)"
-        : a.efficiency_score >= 50 ? "var(--warning)"
-          : "var(--danger)";
+    if (!isNum(a.efficiency_score)) {
+      effEl.style.color = "var(--muted)";
+    } else {
+      effEl.style.color =
+        a.efficiency_score >= 75 ? "var(--primary)"
+          : a.efficiency_score >= 50 ? "var(--warning)"
+            : "var(--danger)";
+    }
   }
 }
 

@@ -10,7 +10,7 @@ env/
 # Environment / secrets
 .env
 .env.*
-firmware/esp32_controller/secrets.h
+**/secrets.h
 
 # OS / editor
 .DS_Store

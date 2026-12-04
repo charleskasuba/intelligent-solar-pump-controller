@@ -49,6 +49,18 @@ Open http://localhost:8000
 | GET    | `/api/recommendations` | Actionable recommendations with severity |
 | GET    | `/api/events`     | Timestamped event/alert log (`?limit=50`) |
 
+### Live data only (no demo values)
+
+Sensor fields start as `null` and the dashboard shows `--` / "Waiting for ESP32 telemetry" until the controller posts to `/api/telemetry`. There are no seeded soil, temperature, humidity, tank, PWM or crop-stress values. `GET /api/state` exposes `has_telemetry` so any client can detect the live/offline state. The solar irradiance value is a server-side forecast (not an ESP32 sensor) and can be overridden from the dashboard.
+
+The ESP32 should POST its JSON telemetry to:
+
+```
+https://<your-app>.onrender.com/api/telemetry
+```
+
+and it will receive back `mode`, `manual_pwm`, `recommended_pwm` and `target_moisture` in the same response.
+
 ## Deploy to Render
 
 > **Python version:** Render now defaults to Python 3.14, where the pinned `numpy`/`pillow`/`pydantic` versions have no prebuilt wheels and the build fails compiling Rust. This repo includes a `.python-version` file (`3.12.4`) so Render installs Python 3.12. If you still see `Using Python version 3.14`, add a `PYTHON_VERSION=3.12.4` environment variable to the service and redeploy.
@@ -110,22 +122,28 @@ The dashboard **Event & Alert Log** card is filterable by category and refreshes
 
 ## Firmware setup
 
-Open `firmware/esp32_controller/esp32_controller.ino` and edit:
+The active ESP32 sketch is **`code/code.ino`** (16x2 I2C LCD, DHT22, dual ultrasonic tanks, MOSFET PWM). It posts to the Render backend over HTTPS and reads control commands back.
+
+1. Copy `code/secrets.example.h` to `code/secrets.h` and fill in your values:
 
 ```cpp
 const char* WIFI_SSID  = "YOUR_WIFI_SSID";
 const char* WIFI_PASS  = "YOUR_WIFI_PASSWORD";
-const char* SERVER_URL = "https://your-app-name.onrender.com/api/telemetry";
-const char* FARMER_PHONE = "+260970000000";
+const char* SERVER_URL = "https://<your-app>.onrender.com/api/telemetry";
 ```
+
+`secrets.h` is git-ignored, so your Wi-Fi password never reaches GitHub.
 
 Install libraries via Arduino Library Manager:
 
 - DHT sensor library (Adafruit)
 - Adafruit Unified Sensor
 - ArduinoJson **6.21.x**
+- LiquidCrystal_I2C
 
 Board: **ESP32 Dev Module** (Arduino ESP32 core 3.x; `ledcAttach`/`ledcWrite`).
+
+> `firmware/esp32_controller/esp32_controller.ino` is kept as a reference variant (SIM800L SMS + different pin map). Use `code/code.ino` for the LCD build.
 
 ### SMS commands (feature phones)
 

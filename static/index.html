@@ -15,7 +15,8 @@
       <p class="subtitle">RL Irrigation Optimization &bull; CV Crop Health &bull; Dual-Tank Safety</p>
     </div>
     <div class="status-badges">
-      <span id="lockoutBadge" class="badge badge-ok">Safety: OK</span>
+      <span id="deviceBadge" class="badge badge-neutral">Device: waiting</span>
+      <span id="lockoutBadge" class="badge badge-neutral">Safety: --</span>
       <span id="modeBadge" class="badge badge-auto">Mode: AUTO (RL)</span>
       <span id="syncTime" class="sync-text">Last sync: --:--:--</span>
     </div>
@@ -93,8 +94,8 @@
       </div>
 
       <div class="control-group">
-        <label for="solarSlider">Simulated Solar Irradiance Forecast: <span id="solarLabel">780</span> W/m&sup2;</label>
-        <input type="range" id="solarSlider" min="0" max="1100" step="20" value="780" />
+        <label for="solarSlider">Simulated Solar Irradiance Forecast: <span id="solarLabel">0</span> W/m&sup2;</label>
+        <input type="range" id="solarSlider" min="0" max="1100" step="20" value="0" />
       </div>
     </section>
 
@@ -111,11 +112,11 @@
       <div class="cv-result-box">
         <div>
           <span class="label">Crop Stress Index:</span>
-          <strong id="stressVal">0.15</strong> / 1.00
+          <strong id="stressVal">--</strong> / 1.00
         </div>
         <div>
           <span class="label">Diagnosis:</span>
-          <strong id="healthLabel">Healthy Canopy</strong>
+          <strong id="healthLabel">No analysis yet</strong>
         </div>
       </div>
     </section>
@@ -164,8 +165,8 @@
         <li class="rec-item rec-info">
           <span class="rec-badge">INFO</span>
           <div class="rec-body">
-            <strong>Waiting for data</strong>
-            <span>Analytics will populate once the ESP32 sends telemetry.</span>
+            <strong>Waiting for ESP32 telemetry</strong>
+            <span>Live values and recommendations appear once the device posts to /api/telemetry.</span>
           </div>
         </li>
       </ul>

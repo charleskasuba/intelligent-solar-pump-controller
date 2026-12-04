@@ -1,0 +1,362 @@
+#include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <HTTPClient.h>
+#include <ArduinoJson.h>
+#include <Wire.h>
+#include <LiquidCrystal_I2C.h>
+#include <DHT.h>
+
+// ==================== WIFI & BACKEND CONFIGURATION ====================
+// Credentials and the backend URL live in secrets.h (git-ignored).
+// Copy secrets.example.h -> secrets.h and fill in your own values.
+#include "secrets.h"
+
+// ==================== ESP32 PIN DEFINITIONS ====================
+#define DHTPIN 4
+#define DHTTYPE DHT22
+#define SOIL_PIN 34          // ADC1 input-only pin (safe to use alongside Wi-Fi)
+
+// Ultrasonic Sensor 1: Main Tank (3.3V)
+#define TRIG_MAIN_TANK 19
+#define ECHO_MAIN_TANK 32
+
+// Ultrasonic Sensor 2: Greenhouse Tank (3.3V)
+#define TRIG_GH_TANK 5
+#define ECHO_GH_TANK 18
+
+// 12V DC Pump via IRLZ44N MOSFET (avoiding GPIO 25 & 26)
+#define PUMP_PWM_PIN 27
+
+// I2C 16x2 LCD (SDA = GPIO 21, SCL = GPIO 22)
+LiquidCrystal_I2C lcd(0x27, 16, 2);
+
+// ==================== TANK & SENSOR CALIBRATION ====================
+const float MAIN_TANK_HEIGHT_CM = 100.0;
+const float GH_TANK_HEIGHT_CM   = 50.0;
+
+const int SOIL_DRY_RAW = 2500;
+const int SOIL_WET_RAW = 1150;
+
+// ==================== PUMP OPERATING CONDITIONS ====================
+const float MAIN_TANK_MIN_PCT    = 15.0; // Dry-run cutoff below 15%
+const float MAIN_TANK_RESUME_PCT = 20.0; // Resume threshold after dry-run lockout
+const float GH_TANK_MAX_PCT      = 90.0; // Overflow cutoff above 90%
+
+const float BASE_SOIL_ON_PCT     = 50.0; // Start watering below 50%
+const float BASE_SOIL_OFF_PCT    = 65.0; // Stop watering once soil reaches 65%
+
+const float HIGH_TEMP_C          = 32.0;
+const float LOW_HUMIDITY_PCT     = 45.0;
+const float HEAT_BOOST_PCT       = 5.0;
+
+const int PWM_FREQ     = 2000;
+const int PWM_RES      = 8;
+const int PUMP_MIN_PWM = 100;
+const int PWM_GENTLE   = 155;
+const int PWM_FULL     = 230;
+
+// ==================== STATE VARIABLES ====================
+int currentPWM = 0;
+bool isWatering = false;
+bool dryRunLockout = false;
+bool showTankPage = false;
+String statusReason = "IDLE";
+
+// Dashboard Sync Variables
+String controlMode = "AUTO"; // "AUTO" or "MANUAL" from dashboard
+int manualPWM = 0;
+int rlRecommendedPWM = 0;
+float rlTargetMoisture = 55.0;
+bool backendSynced = false;
+
+unsigned long lastSyncTime = 0;
+const unsigned long SYNC_INTERVAL_MS = 3000; // Send telemetry every 3 seconds
+
+DHT dht(DHTPIN, DHTTYPE);
+WiFiClientSecure secureClient;
+
+// ==================== SENSOR FUNCTIONS ====================
+
+float readUltrasonicDistanceCm(int trigPin, int echoPin) {
+  digitalWrite(trigPin, LOW);
+  delayMicroseconds(2);
+  digitalWrite(trigPin, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(trigPin, LOW);
+
+  long duration = pulseIn(echoPin, HIGH, 30000);
+  if (duration == 0) return -1.0;
+  return (duration * 0.0343f) / 2.0f;
+}
+
+float readTankLevelPercent(int trigPin, int echoPin, float tankHeightCm) {
+  float distanceCm = readUltrasonicDistanceCm(trigPin, echoPin);
+  if (distanceCm < 0.0f) return -1.0;
+  float waterHeightCm = constrain(tankHeightCm - distanceCm, 0.0f, tankHeightCm);
+  return (waterHeightCm / tankHeightCm) * 100.0f;
+}
+
+int readSoilRawAverage() {
+  long total = 0;
+  for (int i = 0; i < 10; i++) {
+    total += analogRead(SOIL_PIN);
+    delay(10);
+  }
+  return (int)(total / 10);
+}
+
+float soilRawToPercent(int rawVal) {
+  float pct = ((rawVal - SOIL_DRY_RAW) / (float)(SOIL_WET_RAW - SOIL_DRY_RAW)) * 100.0f;
+  return constrain(pct, 0.0f, 100.0f);
+}
+
+// ==================== PUMP & LCD FUNCTIONS ====================
+
+void setPumpPWM(int targetPWM) {
+  targetPWM = constrain(targetPWM, 0, 255);
+  if (targetPWM > 0 && targetPWM < PUMP_MIN_PWM) {
+    targetPWM = PUMP_MIN_PWM;
+  }
+
+  while (currentPWM != targetPWM) {
+    if (currentPWM < targetPWM) currentPWM += 5;
+    else currentPWM -= 5;
+    currentPWM = constrain(currentPWM, 0, 255);
+    ledcWrite(PUMP_PWM_PIN, currentPWM);
+    delay(15);
+  }
+}
+
+void updateLCD(float tempC, float humidityPct, float soilPct, float mainTankPct, float ghTankPct) {
+  lcd.clear();
+
+  if (!showTankPage) {
+    lcd.setCursor(0, 0);
+    lcd.print("S:");
+    lcd.print(soilPct, 0);
+    lcd.print("% ");
+    lcd.print(statusReason);
+
+    lcd.setCursor(0, 1);
+    if (!isnan(tempC) && !isnan(humidityPct)) {
+      lcd.print("T:");
+      lcd.print(tempC, 1);
+      lcd.print("C H:");
+      lcd.print(humidityPct, 0);
+      lcd.print("%");
+    } else {
+      lcd.print("DHT22 Read Err");
+    }
+  } else {
+    lcd.setCursor(0, 0);
+    lcd.print("M:");
+    lcd.print(mainTankPct >= 0.0f ? String(mainTankPct, 0) + "%" : "ERR");
+    lcd.print(" GH:");
+    lcd.print(ghTankPct >= 0.0f ? String(ghTankPct, 0) + "%" : "ERR");
+
+    lcd.setCursor(0, 1);
+    lcd.print(WiFi.status() == WL_CONNECTED ? "WiFi:OK " : "WiFi:-- ");
+    lcd.print(controlMode);
+  }
+
+  showTankPage = !showTankPage;
+}
+
+// ==================== DASHBOARD HTTP SYNC ====================
+
+void syncWithDashboard(float soilPct, float tempC, float humidityPct,
+                       float mainTankPct, float ghTankPct, bool safetyLockout) {
+  if (WiFi.status() != WL_CONNECTED) {
+    backendSynced = false;
+    return;
+  }
+
+  HTTPClient http;
+  http.setTimeout(8000);  // allow time for a cold Render instance to wake
+
+  String serverUrl = String(SERVER_URL);
+  if (serverUrl.startsWith("https")) {
+    secureClient.setInsecure();  // Render serves a valid cert; avoids ESP32 clock issues
+    http.begin(secureClient, SERVER_URL);
+  } else {
+    http.begin(SERVER_URL);
+  }
+  http.addHeader("Content-Type", "application/json");
+
+  StaticJsonDocument<512> doc;
+  doc["soil_moisture"]   = soilPct;
+  doc["temperature"]     = isnan(tempC) ? 0.0 : tempC;
+  doc["humidity"]        = isnan(humidityPct) ? 0.0 : humidityPct;
+  doc["main_tank_level"] = mainTankPct < 0.0f ? 0.0 : mainTankPct;
+  doc["gh_tank_level"]   = ghTankPct < 0.0f ? 0.0 : ghTankPct;
+  doc["pump_pwm"]        = currentPWM;
+  doc["mode"]            = controlMode;
+  doc["safety_lockout"]  = safetyLockout;
+
+  String payload;
+  serializeJson(doc, payload);
+
+  int httpCode = http.POST(payload);
+  if (httpCode == 200) {
+    String response = http.getString();
+    StaticJsonDocument<512> resDoc;
+    DeserializationError err = deserializeJson(resDoc, response);
+    if (!err) {
+      backendSynced    = true;
+      controlMode      = resDoc["mode"] | "AUTO";
+      manualPWM        = resDoc["manual_pwm"] | 0;
+      rlRecommendedPWM = resDoc["recommended_pwm"] | 0;
+      rlTargetMoisture = resDoc["target_moisture"] | BASE_SOIL_OFF_PCT;
+    }
+  } else {
+    backendSynced = false;
+    Serial.print("Dashboard POST failed, HTTP code: ");
+    Serial.println(httpCode);
+  }
+
+  http.end();
+}
+
+void ensureWiFi() {
+  if (WiFi.status() == WL_CONNECTED) return;
+
+  static unsigned long lastAttempt = 0;
+  if (millis() - lastAttempt < 15000) return;
+  lastAttempt = millis();
+
+  Serial.println("Reconnecting to Wi-Fi...");
+  WiFi.disconnect();
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+}
+
+// ==================== SETUP & LOOP ====================
+
+void setup() {
+  Serial.begin(115200);
+  dht.begin();
+
+  pinMode(TRIG_MAIN_TANK, OUTPUT);
+  pinMode(ECHO_MAIN_TANK, INPUT);
+  pinMode(TRIG_GH_TANK, OUTPUT);
+  pinMode(ECHO_GH_TANK, INPUT);
+
+  ledcAttach(PUMP_PWM_PIN, PWM_FREQ, PWM_RES);
+  ledcWrite(PUMP_PWM_PIN, 0);
+
+  Wire.begin(21, 22);
+  lcd.init();
+  lcd.backlight();
+  lcd.setCursor(0, 0);
+  lcd.print("Connecting WiFi");
+  lcd.setCursor(0, 1);
+  lcd.print("THE METOD ZONE");
+
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+
+  int attempts = 0;
+  while (WiFi.status() != WL_CONNECTED && attempts < 20) {
+    delay(500);
+    Serial.print(".");
+    attempts++;
+  }
+
+  lcd.clear();
+  lcd.setCursor(0, 0);
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.println("\nWiFi Connected! IP: " + WiFi.localIP().toString());
+    lcd.print("WiFi Connected");
+    lcd.setCursor(0, 1);
+    lcd.print(WiFi.localIP().toString());
+  } else {
+    Serial.println("\nWiFi Offline - Running Local Rules");
+    lcd.print("WiFi Offline");
+    lcd.setCursor(0, 1);
+    lcd.print("Local Mode Active");
+  }
+  delay(1500);
+}
+
+void loop() {
+  ensureWiFi();
+
+  float tempC = dht.readTemperature();
+  float humidityPct = dht.readHumidity();
+  int soilRaw = readSoilRawAverage();
+  float soilPct = soilRawToPercent(soilRaw);
+  float mainTankPct = readTankLevelPercent(TRIG_MAIN_TANK, ECHO_MAIN_TANK, MAIN_TANK_HEIGHT_CM);
+  float ghTankPct = readTankLevelPercent(TRIG_GH_TANK, ECHO_GH_TANK, GH_TANK_HEIGHT_CM);
+
+  bool safetyLockout = false;
+
+  // 1. Highest-Priority Hardware Safety Interlocks
+  if (mainTankPct < 0.0f || ghTankPct < 0.0f) {
+    safetyLockout = true;
+    isWatering = false;
+    setPumpPWM(0);
+    statusReason = "SENS ERR";
+  } else {
+    if (mainTankPct < MAIN_TANK_MIN_PCT) {
+      dryRunLockout = true;
+    } else if (mainTankPct >= MAIN_TANK_RESUME_PCT) {
+      dryRunLockout = false;
+    }
+
+    if (dryRunLockout) {
+      safetyLockout = true;
+      isWatering = false;
+      setPumpPWM(0);
+      statusReason = "LOW TANK";
+    } else if (ghTankPct >= GH_TANK_MAX_PCT) {
+      safetyLockout = true;
+      isWatering = false;
+      setPumpPWM(0);
+      statusReason = "GH FULL";
+    }
+  }
+
+  // 2. Normal Operation (When Safe)
+  if (!safetyLockout) {
+    if (controlMode == "MANUAL") {
+      // Dashboard Manual Override
+      setPumpPWM(manualPWM);
+      statusReason = (manualPWM > 0) ? "MAN ON" : "MAN OFF";
+    } else {
+      // AUTO Mode: Combine Dashboard RL Target/PWM with Local Hysteresis Safety
+      float offThreshold = backendSynced ? rlTargetMoisture : BASE_SOIL_OFF_PCT;
+      float onThreshold  = offThreshold - 15.0f;
+
+      if (!isnan(tempC) && !isnan(humidityPct) &&
+          tempC >= HIGH_TEMP_C && humidityPct <= LOW_HUMIDITY_PCT) {
+        onThreshold  += HEAT_BOOST_PCT;
+        offThreshold += HEAT_BOOST_PCT;
+      }
+
+      if (!isWatering && soilPct < onThreshold) {
+        isWatering = true;
+      } else if (isWatering && soilPct >= offThreshold) {
+        isWatering = false;
+      }
+
+      if (isWatering) {
+        int desiredPWM = (backendSynced && rlRecommendedPWM > 0)
+                           ? rlRecommendedPWM
+                           : (((offThreshold - soilPct) > 15.0f) ? PWM_FULL : PWM_GENTLE);
+        setPumpPWM(desiredPWM);
+        statusReason = (desiredPWM >= 200) ? "PUMP HI" : "PUMP LO";
+      } else {
+        setPumpPWM(0);
+        statusReason = "SOIL OK";
+      }
+    }
+  }
+
+  // 3. Send Data & Fetch Commands from Dashboard
+  if (millis() - lastSyncTime >= SYNC_INTERVAL_MS) {
+    lastSyncTime = millis();
+    syncWithDashboard(soilPct, tempC, humidityPct, mainTankPct, ghTankPct, safetyLockout);
+  }
+
+  updateLCD(tempC, humidityPct, soilPct, mainTankPct, ghTankPct);
+  delay(2000);
+}

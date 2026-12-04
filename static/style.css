@@ -72,6 +72,7 @@ h1 {
 .badge-danger { background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid #ef4444; }
 .badge-auto { background: rgba(59, 130, 246, 0.2); color: #60a5fa; border: 1px solid #3b82f6; }
 .badge-manual { background: rgba(245, 158, 11, 0.2); color: #fbbf24; border: 1px solid #f59e0b; }
+.badge-neutral { background: rgba(148, 163, 184, 0.15); color: var(--muted); border: 1px solid var(--border); }
 
 .sync-text {
   font-size: 0.8rem;

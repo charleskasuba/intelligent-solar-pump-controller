@@ -91,22 +91,24 @@ rl_agent = IrrigationRLAgent()
 
 
 # ==================== GLOBAL SYSTEM STATE ====================
+# Sensor values stay None until the ESP32 posts real telemetry.
 system_state = {
-    "soil_moisture": 48.0,
-    "temperature": 27.5,
-    "humidity": 58.0,
-    "main_tank_level": 80.0,
-    "gh_tank_level": 45.0,
-    "pump_pwm": 0,
+    "has_telemetry": False,
+    "soil_moisture": None,
+    "temperature": None,
+    "humidity": None,
+    "main_tank_level": None,
+    "gh_tank_level": None,
+    "pump_pwm": None,
     "mode": "AUTO",            # "AUTO" or "MANUAL"
     "manual_pwm": 0,
-    "recommended_pwm": 0,
-    "safety_lockout": False,
-    "solar_irradiance": 780.0,  # W/m2 (simulated daytime irradiance or API fed)
-    "crop_stress_index": 0.15,  # 0.0 (Healthy) to 1.0 (Severe Stress) from CV
-    "crop_health_label": "Healthy Canopy",
-    "target_moisture": 55.0,
-    "last_updated": datetime.now().strftime("%H:%M:%S"),
+    "recommended_pwm": None,
+    "safety_lockout": None,
+    "solar_irradiance": 0.0,   # local solar forecast, not an ESP32 sensor
+    "crop_stress_index": None,  # set only after a CV upload
+    "crop_health_label": "No crop analysis yet",
+    "target_moisture": None,
+    "last_updated": None,
     "last_telemetry_epoch": None,
     "location": {
         "name": FARM_NAME,
@@ -185,6 +187,10 @@ def estimate_zambian_solar_irradiance() -> float:
     return 0.0
 
 
+# Seed only the solar forecast (server-side estimate), never sensor data.
+system_state["solar_irradiance"] = estimate_zambian_solar_irradiance()
+
+
 def calculate_dynamic_target_moisture(temp: float, humidity: float,
                                       crop_stress: float) -> float:
     """Adjusts base moisture target using an evapotranspiration proxy and CV stress."""
@@ -208,9 +214,20 @@ CHAT_SUGGESTIONS = [
 ]
 
 
+def _awaiting_telemetry():
+    return ("I am waiting for the ESP32 to send its first telemetry packet. "
+            "Once the device is powered, connected to Wi-Fi and posting to "
+            "/api/telemetry, live soil, tank, temperature and pump values will "
+            "appear here and on the dashboard.")
+
+
 def _chat_status():
+    if not system_state.get("has_telemetry"):
+        return _awaiting_telemetry()
     s = system_state
     pwm_pct = round((s["pump_pwm"] / 255.0) * 100)
+    stress_text = ("not analyzed yet" if s["crop_stress_index"] is None
+                   else f"{s['crop_stress_index']} ({s['crop_health_label']})")
     return (
         f"Live system status ({s['last_updated']}):\n"
         f"- Soil moisture: {s['soil_moisture']}% (RL target {s['target_moisture']}%)\n"
@@ -218,11 +235,13 @@ def _chat_status():
         f"- Main tank: {s['main_tank_level']}% | Greenhouse reservoir: {s['gh_tank_level']}%\n"
         f"- Pump PWM: {s['pump_pwm']}/255 ({pwm_pct}%)\n"
         f"- Mode: {s['mode']} | Safety lockout: {'ACTIVE' if s['safety_lockout'] else 'No'}\n"
-        f"- Crop stress: {s['crop_stress_index']} ({s['crop_health_label']})"
+        f"- Crop stress: {stress_text}"
     )
 
 
 def _chat_soil():
+    if not system_state.get("has_telemetry"):
+        return _awaiting_telemetry()
     s = system_state
     if s["soil_moisture"] < s["target_moisture"] - 3:
         state = "drier than the target, so irrigation is likely needed."
@@ -238,6 +257,8 @@ def _chat_soil():
 
 
 def _chat_tank():
+    if not system_state.get("has_telemetry"):
+        return _awaiting_telemetry()
     s = system_state
     return (
         f"Main source tank: {s['main_tank_level']}% "
@@ -249,6 +270,8 @@ def _chat_tank():
 
 
 def _chat_pump():
+    if not system_state.get("has_telemetry"):
+        return _awaiting_telemetry()
     s = system_state
     pwm_pct = round((s["pump_pwm"] / 255.0) * 100)
     reason = "safety lockout" if s["safety_lockout"] else "the normal control policy"
@@ -261,6 +284,8 @@ def _chat_pump():
 
 
 def _chat_safety():
+    if not system_state.get("has_telemetry"):
+        return _awaiting_telemetry()
     s = system_state
     status = "ACTIVE" if s["safety_lockout"] else "not active"
     return (
@@ -314,10 +339,15 @@ def _chat_sms():
 
 def _chat_cv():
     s = system_state
-    return (
+    intro = (
         "Upload a drone or canopy photo in the Computer Vision card. The analyzer "
         "computes the Excess Green Index (ExG = 2G - R - B): greener pixels mean "
-        "healthy chlorophyll, yellowing means water or heat stress.\n"
+        "healthy chlorophyll, yellowing means water or heat stress."
+    )
+    if s.get("crop_stress_index") is None:
+        return intro + "\nNo crop image has been analyzed yet."
+    return (
+        intro + "\n"
         f"Current crop stress index: {s['crop_stress_index']} / 1.00 "
         f"({s['crop_health_label']}). Higher stress raises the moisture target "
         "by up to 12% so the RL agent waters sooner."
@@ -325,6 +355,8 @@ def _chat_cv():
 
 
 def _chat_climate():
+    if not system_state.get("has_telemetry"):
+        return _awaiting_telemetry()
     s = system_state
     return (
         f"Temperature is {s['temperature']} C and humidity is {s['humidity']}% "
@@ -378,6 +410,8 @@ def _chat_save():
 
 
 def _chat_analytics():
+    if not system_state.get("has_telemetry"):
+        return _awaiting_telemetry()
     a = compute_analytics()
     age = a["telemetry_age_s"]
     age_text = "no packets yet" if age is None else f"{age}s ago"
@@ -546,6 +580,28 @@ def compute_analytics():
     s = system_state
     history = s.get("history", [])
 
+    if not s.get("has_telemetry"):
+        return {
+            "has_telemetry": False,
+            "samples": len(history),
+            "avg_soil": None,
+            "min_soil": None,
+            "max_soil": None,
+            "soil_trend": "waiting",
+            "avg_temp": None,
+            "max_temp": None,
+            "avg_pwm_pct": None,
+            "pump_runtime_pct": None,
+            "avg_main_tank": None,
+            "min_main_tank": None,
+            "avg_gh_tank": None,
+            "avg_solar": None,
+            "water_saving_pct": None,
+            "efficiency_score": None,
+            "target_moisture": None,
+            "telemetry_age_s": None,
+        }
+
     soils = [h.get("soil") for h in history]
     temps = [h.get("temp") for h in history]
     pwms = [h.get("pwm") for h in history]
@@ -570,10 +626,12 @@ def compute_analytics():
     target = s["target_moisture"]
     soil_score = max(0.0, 100.0 - abs(s["soil_moisture"] - target) * 4.0)
     reserve_score = max(0.0, min(100.0, (s["main_tank_level"] - 15.0) / 65.0 * 100.0))
-    crop_score = max(0.0, (1.0 - s["crop_stress_index"]) * 100.0)
+    stress = s.get("crop_stress_index")
+    crop_score = 100.0 if stress is None else max(0.0, (1.0 - stress) * 100.0)
     efficiency = round(0.45 * soil_score + 0.30 * reserve_score + 0.25 * crop_score, 1)
 
     return {
+        "has_telemetry": True,
         "samples": len(history),
         "avg_soil": round(_mean(soils), 1),
         "min_soil": round(min(recent_soils), 1) if recent_soils else 0.0,
@@ -596,12 +654,18 @@ def compute_analytics():
 
 def generate_recommendations():
     s = system_state
-    analytics = compute_analytics()
     recs = []
 
     def add(severity, title, detail):
         recs.append({"severity": severity, "title": title, "detail": detail})
 
+    if not s.get("has_telemetry"):
+        add("info", "Waiting for ESP32 telemetry",
+            "No telemetry received yet. Power the ESP32, connect it to Wi-Fi and "
+            "confirm SERVER_URL points to /api/telemetry.")
+        return recs
+
+    analytics = compute_analytics()
     age = analytics["telemetry_age_s"]
     if age is None:
         add("info", "Waiting for telemetry",
@@ -639,10 +703,11 @@ def generate_recommendations():
         add("warning", "Heat / vapour-pressure stress",
             "Hot dry air raises evapotranspiration. Irrigate early morning or late afternoon.")
 
-    if s["crop_stress_index"] >= 0.65:
+    stress = s.get("crop_stress_index")
+    if stress is not None and stress >= 0.65:
         add("critical", "Severe crop stress detected",
             "Computer vision shows chlorosis/water stress. Raise the moisture target and inspect leaves.")
-    elif s["crop_stress_index"] >= 0.3:
+    elif stress is not None and stress >= 0.3:
         add("warning", "Moderate crop stress",
             "Consider a short Eco Flow cycle and re-check a canopy photo in a few hours.")
 
@@ -691,6 +756,7 @@ def receive_telemetry(data: TelemetryPayload):
                       f"Telemetry gap of {int(round(gap))}s",
                       "The controller stopped reporting and has now reconnected.")
     _last_packet_epoch = now_epoch
+    system_state["has_telemetry"] = True
 
     system_state["soil_moisture"] = round(data.soil_moisture, 1)
     system_state["temperature"] = round(data.temperature, 1)
@@ -719,8 +785,9 @@ def receive_telemetry(data: TelemetryPayload):
                   "Tank conditions are safe; the pump may resume.")
     _last_lockout = lockout
 
+    stress = system_state["crop_stress_index"]
     target_m = calculate_dynamic_target_moisture(
-        data.temperature, data.humidity, system_state["crop_stress_index"]
+        data.temperature, data.humidity, 0.0 if stress is None else stress
     )
     system_state["target_moisture"] = target_m
 
@@ -853,9 +920,15 @@ async def analyze_crop_image(file: UploadFile = File(...)):
 
     system_state["crop_stress_index"] = stress_index
     system_state["crop_health_label"] = label
-    system_state["target_moisture"] = calculate_dynamic_target_moisture(
-        system_state["temperature"], system_state["humidity"], stress_index
-    )
+
+    temp = system_state.get("temperature")
+    hum = system_state.get("humidity")
+    if temp is not None and hum is not None:
+        system_state["target_moisture"] = calculate_dynamic_target_moisture(
+            temp, hum, stress_index
+        )
+    else:
+        system_state["target_moisture"] = None
 
     if stress_index >= 0.65:
         cv_severity = "critical"
@@ -863,9 +936,12 @@ async def analyze_crop_image(file: UploadFile = File(...)):
         cv_severity = "warning"
     else:
         cv_severity = "success"
+    target_text = ("waiting for ESP32 telemetry"
+                   if system_state["target_moisture"] is None
+                   else f"{system_state['target_moisture']:.1f}%")
     log_event("cv", cv_severity, f"Crop analysis: {label}",
               f"Stress index {stress_index:.2f} (mean ExG {mean_exg:.3f}); "
-              f"target moisture now {system_state['target_moisture']:.1f}%.")
+              f"new target moisture {target_text}.")
 
     return {
         "crop_stress_index": stress_index,
@@ -881,6 +957,6 @@ app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
 if __name__ == "__main__":
     import uvicorn
 
-    system_state["solar_irradiance"] = estimate_zambian_solar_irradiance() or 750.0
+    system_state["solar_irradiance"] = estimate_zambian_solar_irradiance()
     port = int(os.environ.get("PORT", 8000))
     uvicorn.run(app, host="0.0.0.0", port=port)
