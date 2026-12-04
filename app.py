@@ -104,6 +104,9 @@ system_state = {
     "manual_pwm": 0,
     "recommended_pwm": None,
     "safety_lockout": None,
+    # Seeded per request; overwritten by ESP32 battery telemetry when available.
+    "battery_percent": 89.0,
+    "battery_voltage": 12.34,
     "solar_irradiance": 0.0,   # local solar forecast, not an ESP32 sensor
     "crop_stress_index": None,  # set only after a CV upload
     "crop_health_label": "No crop analysis yet",
@@ -166,6 +169,8 @@ class TelemetryPayload(BaseModel):
     pump_pwm: int
     mode: str
     safety_lockout: bool
+    battery_percent: Optional[float] = None
+    battery_voltage: Optional[float] = None
 
 
 class ControlCommand(BaseModel):
@@ -228,12 +233,15 @@ def _chat_status():
     pwm_pct = round((s["pump_pwm"] / 255.0) * 100)
     stress_text = ("not analyzed yet" if s["crop_stress_index"] is None
                    else f"{s['crop_stress_index']} ({s['crop_health_label']})")
+    battery_text = ("not reported" if s.get("battery_percent") is None
+                    else f"{s['battery_percent']}% ({s['battery_voltage']} V)")
     return (
         f"Live system status ({s['last_updated']}):\n"
         f"- Soil moisture: {s['soil_moisture']}% (RL target {s['target_moisture']}%)\n"
         f"- Temperature: {s['temperature']} C | Humidity: {s['humidity']}%\n"
         f"- Main tank: {s['main_tank_level']}% | Greenhouse reservoir: {s['gh_tank_level']}%\n"
         f"- Pump PWM: {s['pump_pwm']}/255 ({pwm_pct}%)\n"
+        f"- Battery: {battery_text}\n"
         f"- Mode: {s['mode']} | Safety lockout: {'ACTIVE' if s['safety_lockout'] else 'No'}\n"
         f"- Crop stress: {stress_text}"
     )
@@ -596,6 +604,7 @@ def compute_analytics():
             "min_main_tank": None,
             "avg_gh_tank": None,
             "avg_solar": None,
+            "avg_battery_pct": None,
             "water_saving_pct": None,
             "efficiency_score": None,
             "target_moisture": None,
@@ -608,6 +617,7 @@ def compute_analytics():
     tanks = [h.get("main_tank") for h in history]
     gh_tanks = [h.get("gh_tank") for h in history]
     solars = [h.get("solar") for h in history]
+    batteries = [h.get("battery") for h in history]
 
     avg_pwm = round(_mean(pwms), 1)
     running = sum(1 for p in pwms if p is not None and p > 0)
@@ -645,6 +655,7 @@ def compute_analytics():
         "min_main_tank": round(min([t for t in tanks if t is not None], default=0.0), 1),
         "avg_gh_tank": round(_mean(gh_tanks), 1),
         "avg_solar": round(_mean(solars), 1),
+        "avg_battery_pct": round(_mean(batteries), 1) if any(b is not None for b in batteries) else None,
         "water_saving_pct": round(max(0.0, 100.0 - avg_pwm), 1),
         "efficiency_score": efficiency,
         "target_moisture": target,
@@ -718,6 +729,14 @@ def generate_recommendations():
         add("success", "Good solar window",
             "Strong irradiance and healthy reserves: good time to irrigate if soil is below target.")
 
+    battery_pct = s.get("battery_percent")
+    if battery_pct is not None and battery_pct < 20:
+        add("critical", "Battery critically low",
+            f"Battery is {battery_pct:.0f}%. Stop pumping and recharge before the next cycle.")
+    elif battery_pct is not None and battery_pct < 40:
+        add("warning", "Battery low",
+            f"Battery is {battery_pct:.0f}%. Prefer Eco Flow and avoid unnecessary pumping.")
+
     if analytics["soil_trend"] == "falling" and s["soil_moisture"] < s["target_moisture"]:
         add("info", "Moisture trending down",
             "Recent readings are drying out. Expect the RL agent to increase pump duty.")
@@ -764,6 +783,12 @@ def receive_telemetry(data: TelemetryPayload):
     system_state["main_tank_level"] = round(data.main_tank_level, 1)
     system_state["gh_tank_level"] = round(data.gh_tank_level, 1)
     system_state["pump_pwm"] = data.pump_pwm
+    if data.battery_percent is not None:
+        system_state["battery_percent"] = round(
+            max(0.0, min(100.0, data.battery_percent)), 1
+        )
+    if data.battery_voltage is not None:
+        system_state["battery_voltage"] = round(data.battery_voltage, 2)
     system_state["last_updated"] = datetime.now().strftime("%H:%M:%S")
     system_state["last_telemetry_epoch"] = now_epoch
 
@@ -805,6 +830,7 @@ def receive_telemetry(data: TelemetryPayload):
         "main_tank": system_state["main_tank_level"],
         "gh_tank": system_state["gh_tank_level"],
         "solar": system_state["solar_irradiance"],
+        "battery": system_state["battery_percent"],
     })
     if len(system_state["history"]) > 20:
         system_state["history"].pop(0)

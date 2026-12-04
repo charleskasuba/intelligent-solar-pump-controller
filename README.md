@@ -61,6 +61,18 @@ https://<your-app>.onrender.com/api/telemetry
 
 and it will receive back `mode`, `manual_pwm`, `recommended_pwm` and `target_moisture` in the same response.
 
+Optional battery fields are accepted in the same telemetry body (the ESP32 sketch sends them from GPIO 35):
+
+```json
+{ "battery_percent": 89, "battery_voltage": 12.34 }
+```
+
+The dashboard battery card shows the requested seed of **89% / 12.34 V** until the ESP32 reports its own reading, then switches to live values. The ESP32 maps 10.5-12.56 V to 0-100% (`12.34 V ≈ 89%`); adjust `BATTERY_DIVIDER_RATIO` and the empty/full voltages in `code/code.ino` for your resistor divider.
+
+### Weather conditions
+
+The **Weather Conditions** card calls the free Open-Meteo API from the browser using the live GPS location (falling back to the configured farm coordinates). It shows current temperature, condition, humidity, wind, rain, rain probability and a 3-day forecast. No API key is required, and the **Refresh weather** button forces an update. Weather is fetched at most every 10 minutes unless the location moves significantly.
+
 ## Deploy to Render
 
 > **Python version:** Render now defaults to Python 3.14, where the pinned `numpy`/`pillow`/`pydantic` versions have no prebuilt wheels and the build fails compiling Rust. This repo includes a `.python-version` file (`3.12.4`) so Render installs Python 3.12. If you still see `Using Python version 3.14`, add a `PYTHON_VERSION=3.12.4` environment variable to the service and redeploy.
@@ -142,6 +154,8 @@ Install libraries via Arduino Library Manager:
 - LiquidCrystal_I2C
 
 Board: **ESP32 Dev Module** (Arduino ESP32 core 3.x; `ledcAttach`/`ledcWrite`).
+
+Battery monitoring uses GPIO 35 through a resistor divider. Set `BATTERY_DIVIDER_RATIO = (R1 + R2) / R2` for your resistors (default `5.0` for a divider that keeps the ADC below 3.3 V on a 12 V battery). With `BATTERY_EMPTY_V = 10.5` and `BATTERY_FULL_V = 12.56`, a reading of 12.34 V reports about 89%.
 
 > `firmware/esp32_controller/esp32_controller.ino` is kept as a reference variant (SIM800L SMS + different pin map). Use `code/code.ino` for the LCD build.
 

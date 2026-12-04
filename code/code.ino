@@ -27,6 +27,9 @@
 // 12V DC Pump via IRLZ44N MOSFET (avoiding GPIO 25 & 26)
 #define PUMP_PWM_PIN 27
 
+// 12V battery monitor through a resistor divider (ADC1 input-only pin)
+#define BATTERY_PIN 35
+
 // I2C 16x2 LCD (SDA = GPIO 21, SCL = GPIO 22)
 LiquidCrystal_I2C lcd(0x27, 16, 2);
 
@@ -36,6 +39,12 @@ const float GH_TANK_HEIGHT_CM   = 50.0;
 
 const int SOIL_DRY_RAW = 2500;
 const int SOIL_WET_RAW = 1150;
+
+// Battery divider: BATTERY_PIN reads (Vbat * R2 / (R1 + R2)).
+// Set the ratio to (R1 + R2) / R2 for your resistor values.
+const float BATTERY_DIVIDER_RATIO = 5.0f;
+const float BATTERY_EMPTY_V = 10.5f;   // 0%
+const float BATTERY_FULL_V  = 12.56f;  // 100% (12.34 V ~ 89%)
 
 // ==================== PUMP OPERATING CONDITIONS ====================
 const float MAIN_TANK_MIN_PCT    = 15.0; // Dry-run cutoff below 15%
@@ -110,6 +119,21 @@ float soilRawToPercent(int rawVal) {
   return constrain(pct, 0.0f, 100.0f);
 }
 
+float readBatteryVoltage() {
+  long total = 0;
+  for (int i = 0; i < 10; i++) {
+    total += analogRead(BATTERY_PIN);
+    delay(5);
+  }
+  float adcVolts = (total / 10.0f) / 4095.0f * 3.3f;
+  return adcVolts * BATTERY_DIVIDER_RATIO;
+}
+
+int batteryPercentFromVoltage(float voltage) {
+  float pct = (voltage - BATTERY_EMPTY_V) / (BATTERY_FULL_V - BATTERY_EMPTY_V) * 100.0f;
+  return (int)constrain(pct, 0.0f, 100.0f);
+}
+
 // ==================== PUMP & LCD FUNCTIONS ====================
 
 void setPumpPWM(int targetPWM) {
@@ -165,7 +189,8 @@ void updateLCD(float tempC, float humidityPct, float soilPct, float mainTankPct,
 // ==================== DASHBOARD HTTP SYNC ====================
 
 void syncWithDashboard(float soilPct, float tempC, float humidityPct,
-                       float mainTankPct, float ghTankPct, bool safetyLockout) {
+                       float mainTankPct, float ghTankPct, bool safetyLockout,
+                       float batteryVoltage, int batteryPct) {
   if (WiFi.status() != WL_CONNECTED) {
     backendSynced = false;
     return;
@@ -192,6 +217,8 @@ void syncWithDashboard(float soilPct, float tempC, float humidityPct,
   doc["pump_pwm"]        = currentPWM;
   doc["mode"]            = controlMode;
   doc["safety_lockout"]  = safetyLockout;
+  doc["battery_voltage"] = batteryVoltage;
+  doc["battery_percent"] = batteryPct;
 
   String payload;
   serializeJson(doc, payload);
@@ -286,6 +313,8 @@ void loop() {
   float soilPct = soilRawToPercent(soilRaw);
   float mainTankPct = readTankLevelPercent(TRIG_MAIN_TANK, ECHO_MAIN_TANK, MAIN_TANK_HEIGHT_CM);
   float ghTankPct = readTankLevelPercent(TRIG_GH_TANK, ECHO_GH_TANK, GH_TANK_HEIGHT_CM);
+  float batteryVoltage = readBatteryVoltage();
+  int batteryPct = batteryPercentFromVoltage(batteryVoltage);
 
   bool safetyLockout = false;
 
@@ -354,7 +383,8 @@ void loop() {
   // 3. Send Data & Fetch Commands from Dashboard
   if (millis() - lastSyncTime >= SYNC_INTERVAL_MS) {
     lastSyncTime = millis();
-    syncWithDashboard(soilPct, tempC, humidityPct, mainTankPct, ghTankPct, safetyLockout);
+    syncWithDashboard(soilPct, tempC, humidityPct, mainTankPct, ghTankPct,
+                      safetyLockout, batteryVoltage, batteryPct);
   }
 
   updateLCD(tempC, humidityPct, soilPct, mainTankPct, ghTankPct);

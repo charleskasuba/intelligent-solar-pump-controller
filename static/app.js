@@ -32,6 +32,11 @@ let liveCircle = null;
 let geoWatchId = null;
 let geoStarted = false;
 
+let lastWeatherFetch = 0;
+let lastWeatherCoords = null;
+let weatherUsedLive = false;
+const WEATHER_COOLDOWN_MS = 10 * 60 * 1000;
+
 function isNum(value) {
   return typeof value === "number" && Number.isFinite(value);
 }
@@ -88,6 +93,27 @@ async function fetchSystemState() {
     document.getElementById("pwmPctVal").textContent = hasPwm ? `${pwmPct}%` : "--%";
     document.getElementById("pwmRawVal").textContent = hasPwm ? data.pump_pwm : "--";
     document.getElementById("pwmBar").style.width = `${pwmPct}%`;
+
+    // Battery status (from ESP32 telemetry)
+    const hasBattery = isNum(data.battery_percent);
+    const batteryPctEl = document.getElementById("batteryPct");
+    const batteryFillEl = document.getElementById("batteryFill");
+    if (hasBattery) {
+      const bat = Math.max(0, Math.min(100, data.battery_percent));
+      batteryPctEl.textContent = `${Math.round(bat)}%`;
+      batteryFillEl.style.width = `${bat}%`;
+      batteryFillEl.style.background =
+        bat >= 60 ? "var(--primary)" : bat >= 30 ? "var(--warning)" : "var(--danger)";
+      document.getElementById("batteryState").textContent =
+        bat >= 60 ? "Healthy" : bat >= 30 ? "Low" : "Critical";
+    } else {
+      batteryPctEl.textContent = "--%";
+      batteryFillEl.style.width = "0%";
+      batteryFillEl.style.background = "var(--primary)";
+      document.getElementById("batteryState").textContent = "Waiting for ESP32";
+    }
+    document.getElementById("batteryVoltage").textContent =
+      isNum(data.battery_voltage) ? `${data.battery_voltage.toFixed(2)} V` : "-- V";
 
     const lockoutBadge = document.getElementById("lockoutBadge");
     if (!hasTelemetry) {
@@ -178,6 +204,14 @@ function initFarmMap(location) {
     window.addEventListener("resize", () => farmMap && farmMap.invalidateSize());
   }
 
+  if (!weatherUsedLive) {
+    fetchWeather(
+      backendLocation.lat,
+      backendLocation.lon,
+      `${backendLocation.name} (farm reference)`
+    );
+  }
+
   if (!geoStarted) {
     geoStarted = true;
     startLiveLocation();
@@ -232,6 +266,9 @@ function onLivePosition(position) {
   label.textContent =
     `Live location: ${lat.toFixed(5)}, ${lon.toFixed(5)} ` +
     `(±${Math.round(accuracy || 0)} m) — updated ${time}`;
+
+  fetchWeather(lat, lon, "Your live location", !weatherUsedLive);
+  weatherUsedLive = true;
 }
 
 function onLivePositionError(error) {
@@ -259,6 +296,131 @@ function showBackendLocationLabel(reason) {
     farmMap.setView([backendLocation.lat, backendLocation.lon], 14);
     if (backendMarker) backendMarker.openPopup();
   }
+}
+
+const WEATHER_CODES = {
+  0: "Clear sky",
+  1: "Mainly clear",
+  2: "Partly cloudy",
+  3: "Overcast",
+  45: "Fog",
+  48: "Freezing fog",
+  51: "Light drizzle",
+  53: "Drizzle",
+  55: "Heavy drizzle",
+  56: "Freezing drizzle",
+  57: "Heavy freezing drizzle",
+  61: "Light rain",
+  63: "Rain",
+  65: "Heavy rain",
+  66: "Freezing rain",
+  67: "Heavy freezing rain",
+  71: "Light snow",
+  73: "Snow",
+  75: "Heavy snow",
+  77: "Snow grains",
+  80: "Light showers",
+  81: "Showers",
+  82: "Violent showers",
+  85: "Snow showers",
+  86: "Heavy snow showers",
+  95: "Thunderstorm",
+  96: "Thunderstorm with hail",
+  99: "Severe thunderstorm",
+};
+
+function weatherLabel(code) {
+  return WEATHER_CODES[code] || "Unknown conditions";
+}
+
+function shouldFetchWeather(lat, lon) {
+  const now = Date.now();
+  if (!lastWeatherCoords) return true;
+  const moved =
+    Math.abs(lat - lastWeatherCoords.lat) > 0.01 ||
+    Math.abs(lon - lastWeatherCoords.lon) > 0.01;
+  if (moved) return true;
+  return now - lastWeatherFetch > WEATHER_COOLDOWN_MS;
+}
+
+async function fetchWeather(lat, lon, label, force = false) {
+  if (!isNum(lat) || !isNum(lon)) return;
+  if (!force && !shouldFetchWeather(lat, lon)) return;
+
+  lastWeatherFetch = Date.now();
+  lastWeatherCoords = { lat, lon, label };
+
+  try {
+    const url =
+      "https://api.open-meteo.com/v1/forecast" +
+      `?latitude=${lat}&longitude=${lon}` +
+      "&current=temperature_2m,relative_humidity_2m,precipitation,weather_code,wind_speed_10m" +
+      "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max" +
+      "&timezone=auto&forecast_days=3";
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`Weather HTTP ${res.status}`);
+    renderWeather(await res.json(), label);
+  } catch (err) {
+    console.error("Weather fetch failed:", err);
+    document.getElementById("wxCondition").textContent = "Weather unavailable";
+    document.getElementById("wxUpdated").textContent = "Updated: --";
+  }
+}
+
+function renderWeather(data, label) {
+  const current = data.current || {};
+  const daily = data.daily || {};
+
+  document.getElementById("wxTemp").textContent =
+    isNum(current.temperature_2m) ? `${Math.round(current.temperature_2m)}°C` : "--°C";
+  document.getElementById("wxCondition").textContent = weatherLabel(current.weather_code);
+  document.getElementById("wxLocation").textContent = label || "Current location";
+  document.getElementById("wxHumidity").textContent =
+    isNum(current.relative_humidity_2m) ? `${current.relative_humidity_2m}%` : "--%";
+  document.getElementById("wxWind").textContent =
+    isNum(current.wind_speed_10m) ? `${Math.round(current.wind_speed_10m)} km/h` : "-- km/h";
+  document.getElementById("wxRain").textContent =
+    isNum(current.precipitation) ? `${current.precipitation} mm` : "-- mm";
+
+  const chance = Array.isArray(daily.precipitation_probability_max)
+    ? daily.precipitation_probability_max[0]
+    : null;
+  document.getElementById("wxRainChance").textContent =
+    isNum(chance) ? `${chance}%` : "--%";
+
+  const forecastEl = document.getElementById("wxForecast");
+  forecastEl.innerHTML = "";
+  if (Array.isArray(daily.time)) {
+    daily.time.forEach((iso, i) => {
+      const item = document.createElement("div");
+      item.className = "wx-day";
+
+      const name = document.createElement("span");
+      name.className = "wx-day-name";
+      const date = new Date(`${iso}T00:00:00`);
+      name.textContent = i === 0
+        ? "Today"
+        : date.toLocaleDateString(undefined, { weekday: "short" });
+
+      const cond = document.createElement("span");
+      cond.className = "wx-day-cond";
+      cond.textContent = weatherLabel((daily.weather_code || [])[i]);
+
+      const temp = document.createElement("span");
+      temp.className = "wx-day-temp";
+      const tmin = (daily.temperature_2m_min || [])[i];
+      const tmax = (daily.temperature_2m_max || [])[i];
+      temp.textContent = isNum(tmin) && isNum(tmax)
+        ? `${Math.round(tmin)}° / ${Math.round(tmax)}°`
+        : "--";
+
+      item.append(name, cond, temp);
+      forecastEl.appendChild(item);
+    });
+  }
+
+  document.getElementById("wxUpdated").textContent =
+    `Updated: ${new Date().toLocaleTimeString()}`;
 }
 
 function addChatMessage(text, role) {
@@ -321,6 +483,17 @@ function openChat() {
 
 function closeChat() {
   chatPanel.classList.add("hidden");
+}
+
+const wxRefresh = document.getElementById("wxRefresh");
+if (wxRefresh) {
+  wxRefresh.addEventListener("click", () => {
+    if (lastWeatherCoords) {
+      fetchWeather(lastWeatherCoords.lat, lastWeatherCoords.lon, lastWeatherCoords.label, true);
+    } else {
+      document.getElementById("wxCondition").textContent = "Waiting for location...";
+    }
+  });
 }
 
 if (locateBtn) {

@@ -121,6 +121,51 @@
       </div>
     </section>
 
+    <!-- Battery Status -->
+    <section class="card">
+      <h2>Battery Status</h2>
+      <div class="battery-row">
+        <div class="battery-shell">
+          <div id="batteryFill" class="battery-fill" style="width: 89%"></div>
+          <span id="batteryPct" class="battery-pct">89%</span>
+        </div>
+        <div class="battery-meta">
+          <div>
+            <span class="label">Voltage</span>
+            <span id="batteryVoltage" class="battery-voltage">12.34 V</span>
+          </div>
+          <div>
+            <span class="label">Battery</span>
+            <span id="batteryState" class="sub">Healthy</span>
+          </div>
+        </div>
+      </div>
+      <p class="sub">12 V battery bank, read by the ESP32 on GPIO 35 through a resistor divider.</p>
+    </section>
+
+    <!-- Weather Conditions -->
+    <section class="card">
+      <h2>Weather Conditions</h2>
+      <div class="weather-now">
+        <div id="wxTemp" class="weather-temp">--&deg;C</div>
+        <div class="weather-now-meta">
+          <strong id="wxCondition">Waiting for location...</strong>
+          <span class="sub" id="wxLocation">Allow location access to load local weather.</span>
+        </div>
+      </div>
+      <div class="weather-grid">
+        <div class="wx-item"><span class="label">Humidity</span><span id="wxHumidity">--%</span></div>
+        <div class="wx-item"><span class="label">Wind</span><span id="wxWind">-- km/h</span></div>
+        <div class="wx-item"><span class="label">Rain now</span><span id="wxRain">-- mm</span></div>
+        <div class="wx-item"><span class="label">Rain chance</span><span id="wxRainChance">--%</span></div>
+      </div>
+      <div id="wxForecast" class="wx-forecast"></div>
+      <div class="weather-footer">
+        <span class="sub" id="wxUpdated">Updated: --</span>
+        <button id="wxRefresh" class="btn btn-accent" type="button">Refresh weather</button>
+      </div>
+    </section>
+
     <!-- System Analytics -->
     <section class="card">
       <h2>System Analytics</h2>
