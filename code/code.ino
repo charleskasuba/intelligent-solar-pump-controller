@@ -7,9 +7,13 @@
 #include <DHT.h>
 
 // ==================== WIFI & BACKEND CONFIGURATION ====================
-// Credentials and the backend URL live in secrets.h (git-ignored).
-// Copy secrets.example.h -> secrets.h and fill in your own values.
-#include "secrets.h"
+// Everything is configured in this single file. No secrets.h needed.
+// Replace the two placeholder lines with your own Wi-Fi details before flashing.
+const char* WIFI_SSID = "YOUR_WIFI_SSID";
+const char* WIFI_PASS = "YOUR_WIFI_PASSWORD";
+
+// Render backend endpoint (HTTPS). Update the host if your Render URL differs.
+const char* SERVER_URL = "https://intelligent-solar-pump-controller.onrender.com/api/telemetry";
 
 // ==================== ESP32 PIN DEFINITIONS ====================
 #define DHTPIN 4
@@ -34,7 +38,7 @@
 LiquidCrystal_I2C lcd(0x27, 16, 2);
 
 // ==================== TANK & SENSOR CALIBRATION ====================
-const float MAIN_TANK_HEIGHT_CM = 100.0;
+const float MAIN_TANK_HEIGHT_CM = 50.0;
 const float GH_TANK_HEIGHT_CM   = 50.0;
 
 const int SOIL_DRY_RAW = 2500;
@@ -276,7 +280,7 @@ void setup() {
   lcd.setCursor(0, 0);
   lcd.print("Connecting WiFi");
   lcd.setCursor(0, 1);
-  lcd.print("THE METOD ZONE");
+  lcd.print("THE METHOD ZONE");
 
   WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASS);

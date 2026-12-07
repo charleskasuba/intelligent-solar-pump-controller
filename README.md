@@ -134,17 +134,17 @@ The dashboard **Event & Alert Log** card is filterable by category and refreshes
 
 ## Firmware setup
 
-The active ESP32 sketch is **`code/code.ino`** (16x2 I2C LCD, DHT22, dual ultrasonic tanks, MOSFET PWM). It posts to the Render backend over HTTPS and reads control commands back.
+The active ESP32 sketch is **`code/code.ino`** (16x2 I2C LCD, DHT22, dual ultrasonic tanks, MOSFET PWM). Everything is configured in this single file — no extra headers. It posts to the Render backend over HTTPS and reads control commands back.
 
-1. Copy `code/secrets.example.h` to `code/secrets.h` and fill in your values:
+Edit the configuration block at the top of `code/code.ino`:
 
 ```cpp
-const char* WIFI_SSID  = "YOUR_WIFI_SSID";
-const char* WIFI_PASS  = "YOUR_WIFI_PASSWORD";
+const char* WIFI_SSID = "YOUR_WIFI_SSID";
+const char* WIFI_PASS = "YOUR_WIFI_PASSWORD";
 const char* SERVER_URL = "https://<your-app>.onrender.com/api/telemetry";
 ```
 
-`secrets.h` is git-ignored, so your Wi-Fi password never reaches GitHub.
+> Keep your Wi-Fi password out of GitHub. The committed file uses placeholders; type your real SSID/password in the Arduino IDE before flashing.
 
 Install libraries via Arduino Library Manager:
 
