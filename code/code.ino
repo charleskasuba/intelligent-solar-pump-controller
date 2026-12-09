@@ -5,12 +5,17 @@
 #include <Wire.h>
 #include <LiquidCrystal_I2C.h>
 #include <DHT.h>
+#include <WebServer.h>
 
 // ==================== WIFI & BACKEND CONFIGURATION ====================
 // Everything is configured in this single file. No secrets.h needed.
 // Replace the two placeholder lines with your own Wi-Fi details before flashing.
 const char* WIFI_SSID = "Pixel_2587";
 const char* WIFI_PASS = "password";
+
+// SoftAP fallback: connect your phone to this network and open http://192.168.4.1
+const char* AP_SSID = "SolarPump";
+const char* AP_PASS = "pump12345";   // must be at least 8 characters
 
 // Render backend endpoint (HTTPS). Update the host if your Render URL differs.
 const char* SERVER_URL = "https://intelligent-solar-pump-controller.onrender.com/api/telemetry";
@@ -102,6 +107,18 @@ bool wifiConnecting = false;
 
 DHT dht(DHTPIN, DHTTYPE);
 WiFiClientSecure secureClient;
+WebServer server(80);
+
+// Latest readings shared with the local SoftAP web page
+float gSoil = 0.0f;
+float gTemp = 0.0f;
+float gHum = 0.0f;
+float gMainTank = 0.0f;
+float gGhTank = 0.0f;
+float gBatteryVoltage = 0.0f;
+int gBatteryPercent = 0;
+bool gLockout = false;
+String gStatus = "IDLE";
 
 // ==================== SENSOR FUNCTIONS ====================
 
@@ -284,7 +301,7 @@ void startWiFiAttempt() {
   Serial.print("Password length: ");
   Serial.println(strlen(WIFI_PASS));
 
-  WiFi.mode(WIFI_STA);
+  // Keep AP+STA so the SoftAP stays available during reconnects.
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   wifiAttemptStart = millis();
   wifiConnecting = true;
@@ -343,6 +360,98 @@ void scanWiFiNetworks() {
   WiFi.scanDelete();
 }
 
+// ==================== LOCAL SOFTAP WEB PAGE ====================
+static const char LOCAL_PAGE[] = R"page(<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Solar Pump Local</title>
+<style>
+body{font-family:system-ui,sans-serif;background:#0f172a;color:#f1f5f9;margin:0;padding:16px}
+h1{font-size:1.15rem;color:#10b981;margin:0 0 12px}
+.card{background:#1e293b;border:1px solid #334155;border-radius:10px;padding:14px;margin-bottom:12px}
+.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}
+.label{font-size:.72rem;color:#94a3b8}
+.v{font-size:1.35rem;font-weight:700;color:#10b981}
+button{padding:10px 12px;border:0;border-radius:8px;margin:4px 4px 0 0;background:#334155;color:#fff;font-weight:600}
+.on{background:#10b981;color:#06281e}.off{background:#ef4444}
+</style></head><body>
+<h1>Solar Pump - Local Control</h1>
+<div class="card"><div class="grid">
+<div><div class="label">Soil Moisture</div><div class="v" id="soil">--</div></div>
+<div><div class="label">Temperature</div><div class="v" id="temp">--</div></div>
+<div><div class="label">Main Tank</div><div class="v" id="main">--</div></div>
+<div><div class="label">GH Tank</div><div class="v" id="gh">--</div></div>
+<div><div class="label">Battery</div><div class="v" id="bat">--</div></div>
+<div><div class="label">Pump</div><div class="v" id="pwm">--</div></div>
+</div></div>
+<div class="card">
+<div>Mode: <b id="mode">--</b> | <span id="status">--</span></div>
+<div style="margin-top:8px">
+<button class="on" onclick="cmd('mode=AUTO')">AUTO</button>
+<button class="off" onclick="cmd('mode=MANUAL&pwm=0')">PUMP OFF</button>
+<button onclick="cmd('mode=MANUAL&pwm=155')">GENTLE</button>
+<button onclick="cmd('mode=MANUAL&pwm=230')">FULL</button>
+</div></div>
+<script>
+function cmd(q){fetch('/api/control?'+q);}
+async function refresh(){
+  try{
+    const d=await (await fetch('/api/state')).json();
+    document.getElementById('soil').textContent=d.soil_moisture.toFixed(1)+'%';
+    document.getElementById('temp').textContent=d.temperature.toFixed(1)+' C';
+    document.getElementById('main').textContent=d.main_tank_level.toFixed(0)+'%';
+    document.getElementById('gh').textContent=d.gh_tank_level.toFixed(0)+'%';
+    document.getElementById('bat').textContent=d.battery_percent+'% '+d.battery_voltage.toFixed(2)+'V';
+    document.getElementById('pwm').textContent=Math.round(d.pump_pwm/255*100)+'%';
+    document.getElementById('mode').textContent=d.mode;
+    document.getElementById('status').textContent=d.status;
+  }catch(e){}
+}
+setInterval(refresh,2000);refresh();
+</script></body></html>)page";
+
+void handleLocalRoot() {
+  server.send(200, "text/html", LOCAL_PAGE);
+}
+
+void handleLocalState() {
+  String json = "{";
+  json += "\"soil_moisture\":" + String(gSoil, 1) + ",";
+  json += "\"temperature\":" + String(gTemp, 1) + ",";
+  json += "\"humidity\":" + String(gHum, 1) + ",";
+  json += "\"main_tank_level\":" + String(gMainTank, 1) + ",";
+  json += "\"gh_tank_level\":" + String(gGhTank, 1) + ",";
+  json += "\"battery_voltage\":" + String(gBatteryVoltage, 2) + ",";
+  json += "\"battery_percent\":" + String(gBatteryPercent) + ",";
+  json += "\"pump_pwm\":" + String(currentPWM) + ",";
+  json += "\"mode\":\"" + controlMode + "\",";
+  json += "\"lockout\":" + String(gLockout ? "true" : "false") + ",";
+  json += "\"status\":\"" + gStatus + "\"";
+  json += "}";
+  server.send(200, "application/json", json);
+}
+
+void handleLocalControl() {
+  if (server.hasArg("mode")) {
+    String m = server.arg("mode");
+    m.toUpperCase();
+    if (m == "AUTO" || m == "MANUAL") controlMode = m;
+  }
+  if (server.hasArg("pwm")) {
+    manualPWM = constrain(server.arg("pwm").toInt(), 0, 255);
+    controlMode = "MANUAL";
+  }
+  server.send(200, "application/json", "{\"ok\":true}");
+}
+
+void setupLocalWebServer() {
+  server.on("/", handleLocalRoot);
+  server.on("/api/state", handleLocalState);
+  server.on("/api/control", handleLocalControl);
+  server.begin();
+  Serial.println("Local page: http://192.168.4.1");
+}
+
 // Auto-detect the LCD backpack address (PCF8574: 0x20-0x27, PCF8574A: 0x38-0x3F)
 uint8_t findLCDAddress() {
   uint8_t preferred = 0;
@@ -393,13 +502,20 @@ void setup() {
   lcd->setCursor(0, 1);
   lcd->print(WIFI_SSID);
 
-  WiFi.mode(WIFI_STA);
+  WiFi.mode(WIFI_AP_STA);
   WiFi.setAutoReconnect(false);
   WiFi.persistent(false);
   WiFi.setSleep(false);
 
+  // SoftAP fallback so the pump can always be controlled locally.
+  bool apStarted = WiFi.softAP(AP_SSID, AP_PASS);
+  Serial.print("SoftAP: ");
+  Serial.println(apStarted ? "started" : "FAILED");
+  Serial.print("SoftAP IP: ");
+  Serial.println(WiFi.softAPIP());
+  setupLocalWebServer();
+
   scanWiFiNetworks();
-  WiFi.mode(WIFI_STA);
   delay(200);
   startWiFiAttempt();
 
@@ -423,16 +539,19 @@ void setup() {
     lcd->setCursor(0, 1);
     lcd->print(WiFi.localIP().toString());
   } else {
-    Serial.println("\nWiFi Offline - Running Local Rules");
-    lcd->print("WiFi Offline");
+    Serial.println("\nWiFi Offline - SoftAP local mode");
+    Serial.print("Open http://");
+    Serial.println(WiFi.softAPIP());
+    lcd->print("AP Local Mode");
     lcd->setCursor(0, 1);
-    lcd->print("Local Mode Active");
+    lcd->print(WiFi.softAPIP().toString());
   }
   delay(1500);
 }
 
 void loop() {
   ensureWiFi();
+  server.handleClient();
 
   float tempC = dht.readTemperature();
   float humidityPct = dht.readHumidity();
@@ -442,6 +561,15 @@ void loop() {
   float ghTankPct = readTankLevelPercent(TRIG_GH_TANK, ECHO_GH_TANK, GH_TANK_HEIGHT_CM);
   float batteryVoltage = readBatteryVoltage();
   int batteryPct = batteryPercentFromVoltage(batteryVoltage);
+
+  // Publish the latest readings to the local SoftAP page
+  gSoil = soilPct;
+  gTemp = isnan(tempC) ? 0.0f : tempC;
+  gHum = isnan(humidityPct) ? 0.0f : humidityPct;
+  gMainTank = mainTankPct;
+  gGhTank = ghTankPct;
+  gBatteryVoltage = batteryVoltage;
+  gBatteryPercent = batteryPct;
 
   bool safetyLockout = false;
 
@@ -470,6 +598,8 @@ void loop() {
       statusReason = "GH FULL";
     }
   }
+
+  gLockout = safetyLockout;
 
   // Cancel any running pulse if a safety interlock engages
   if (safetyLockout && autoPulseActive) {
@@ -537,6 +667,14 @@ void loop() {
                       safetyLockout, batteryVoltage, batteryPct);
   }
 
+  gStatus = statusReason;
+
   updateLCD(tempC, humidityPct, soilPct, mainTankPct, ghTankPct);
-  delay(2000);
+
+  // Service the local SoftAP web page while waiting for the next sensor cycle
+  unsigned long waitStart = millis();
+  while (millis() - waitStart < 2000) {
+    server.handleClient();
+    delay(10);
+  }
 }

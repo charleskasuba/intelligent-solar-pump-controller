@@ -169,6 +169,18 @@ It then rests 60 s (`PUMP_REST_MS`) before another burst if the soil is still be
 
 If your SSID is not listed, move closer or enable the 2.4 GHz band (on iPhone turn on "Maximize Compatibility"; on Android set the hotspot band to 2.4 GHz). The reconnect logic waits for an attempt to finish before retrying, avoiding the `sta is connecting, cannot set config` error.
 
+### SoftAP local control (works without Wi-Fi)
+
+The ESP32 runs in **AP+STA** mode and always broadcasts its own access point:
+
+- SSID: **SolarPump**
+- Password: **pump12345**
+- Local dashboard: **http://192.168.4.1**
+
+Connect your phone to `SolarPump` and open `192.168.4.1` to see live readings and switch AUTO/MANUAL or set pump speed. Change `AP_SSID` / `AP_PASS` in `code/code.ino` if you want different credentials.
+
+> SoftAP has no internet by itself, so the **Render dashboard only updates when the ESP32 also connects to a 2.4 GHz Wi-Fi network** (STA). The local page keeps working regardless.
+
 **LCD:** the 16x2 I2C address is auto-detected (PCF8574 `0x20-0x27`, PCF8574A `0x38-0x3F`) and the scan is printed to the Serial monitor. If the screen is blank, check the contrast potentiometer, the 5 V/GND wiring and the SDA=21 / SCL=22 connections.
 
 > `firmware/esp32_controller/esp32_controller.ino` is kept as a reference variant (SIM800L SMS + different pin map). Use `code/code.ino` for the LCD build.
