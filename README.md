@@ -157,7 +157,9 @@ Board: **ESP32 Dev Module** (Arduino ESP32 core 3.x; `ledcAttach`/`ledcWrite`).
 
 Battery monitoring uses GPIO 35 through a resistor divider. Set `BATTERY_DIVIDER_RATIO = (R1 + R2) / R2` for your resistors (default `5.0` for a divider that keeps the ADC below 3.3 V on a 12 V battery). With `BATTERY_EMPTY_V = 10.5` and `BATTERY_FULL_V = 12.56`, a reading of 12.34 V reports about 89%.
 
-**Timed pump cycle:** when a watering condition triggers in AUTO mode, the pump runs for **30 seconds** (`PUMP_RUN_MS`), then rests for 60 seconds (`PUMP_REST_MS`) before another burst if the condition persists. Manual mode still runs continuously.
+**Timed pump cycle:** in AUTO mode the pump triggers whenever soil moisture is below **80%** (`SOIL_TRIGGER_PCT = 80.0`). It runs for **30 seconds** (`PUMP_RUN_MS`), then rests for 60 seconds (`PUMP_REST_MS`) before another burst if the soil is still below 80%. Manual mode still runs continuously.
+
+**Wi-Fi troubleshooting:** the ESP32 only supports **2.4 GHz** networks and WPA2. At boot the sketch scans for networks and prints each SSID to the Serial Monitor (115200 baud), marking the target SSID. If your SSID is not listed, move closer or enable the 2.4 GHz band (on iPhone turn on "Maximize Compatibility"; on Android set the hotspot band to 2.4 GHz). The reconnect logic waits for an attempt to finish before retrying, avoiding the `sta is connecting, cannot set config` error.
 
 **LCD:** the 16x2 I2C address is auto-detected (PCF8574 `0x20-0x27`, PCF8574A `0x38-0x3F`) and the scan is printed to the Serial monitor. If the screen is blank, check the contrast potentiometer, the 5 V/GND wiring and the SDA=21 / SCL=22 connections.
 

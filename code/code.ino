@@ -9,8 +9,8 @@
 // ==================== WIFI & BACKEND CONFIGURATION ====================
 // Everything is configured in this single file. No secrets.h needed.
 // Replace the two placeholder lines with your own Wi-Fi details before flashing.
-const char* WIFI_SSID = "Helping The Poor is my passion";
-const char* WIFI_PASS = "Aggrey91";
+const char* WIFI_SSID = "Pixel_2587";
+const char* WIFI_PASS = "password";
 
 // Render backend endpoint (HTTPS). Update the host if your Render URL differs.
 const char* SERVER_URL = "https://intelligent-solar-pump-controller.onrender.com/api/telemetry";
@@ -38,8 +38,8 @@ const char* SERVER_URL = "https://intelligent-solar-pump-controller.onrender.com
 LiquidCrystal_I2C* lcd = nullptr;
 
 // ==================== TANK & SENSOR CALIBRATION ====================
-const float MAIN_TANK_HEIGHT_CM = 50.0;
-const float GH_TANK_HEIGHT_CM   = 50.0;
+const float MAIN_TANK_HEIGHT_CM = 38.0;
+const float GH_TANK_HEIGHT_CM   = 100.0;
 
 const int SOIL_DRY_RAW = 2500;
 const int SOIL_WET_RAW = 1150;
@@ -55,8 +55,11 @@ const float MAIN_TANK_MIN_PCT    = 15.0; // Dry-run cutoff below 15%
 const float MAIN_TANK_RESUME_PCT = 20.0; // Resume threshold after dry-run lockout
 const float GH_TANK_MAX_PCT      = 90.0; // Overflow cutoff above 90%
 
-const float BASE_SOIL_ON_PCT     = 50.0; // Start watering below 50%
-const float BASE_SOIL_OFF_PCT    = 65.0; // Stop watering once soil reaches 65%
+const float BASE_SOIL_ON_PCT     = 50.0; // Legacy reference
+const float BASE_SOIL_OFF_PCT    = 65.0; // Target moisture fallback
+
+// Pump trigger: run a 30 s burst whenever soil moisture is below this value.
+const float SOIL_TRIGGER_PCT     = 80.0;
 
 const float HIGH_TEMP_C          = 32.0;
 const float LOW_HUMIDITY_PCT     = 45.0;
@@ -92,6 +95,10 @@ bool backendSynced = false;
 
 unsigned long lastSyncTime = 0;
 const unsigned long SYNC_INTERVAL_MS = 3000; // Send telemetry every 3 seconds
+
+// Wi-Fi connection state (avoids calling WiFi.begin while a connection is in progress)
+unsigned long wifiAttemptStart = 0;
+bool wifiConnecting = false;
 
 DHT dht(DHTPIN, DHTTYPE);
 WiFiClientSecure secureClient;
@@ -258,16 +265,51 @@ void syncWithDashboard(float soilPct, float tempC, float humidityPct,
   http.end();
 }
 
-void ensureWiFi() {
-  if (WiFi.status() == WL_CONNECTED) return;
-
-  static unsigned long lastAttempt = 0;
-  if (millis() - lastAttempt < 15000) return;
-  lastAttempt = millis();
-
-  Serial.println("Reconnecting to Wi-Fi...");
-  WiFi.disconnect();
+void startWiFiAttempt() {
+  Serial.print("Connecting to Wi-Fi SSID: ");
+  Serial.println(WIFI_SSID);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
+  wifiAttemptStart = millis();
+  wifiConnecting = true;
+}
+
+void ensureWiFi() {
+  wl_status_t status = WiFi.status();
+
+  if (status == WL_CONNECTED) {
+    if (wifiConnecting) {
+      wifiConnecting = false;
+      Serial.print("Wi-Fi connected. IP: ");
+      Serial.println(WiFi.localIP());
+    }
+    return;
+  }
+
+  unsigned long now = millis();
+
+  // Never call WiFi.begin() while the stack is still trying to connect,
+  // otherwise the ESP32 logs "sta is connecting, cannot set config".
+  unsigned long waitMs = wifiConnecting ? 25000UL : 15000UL;
+  if (now - wifiAttemptStart < waitMs) return;
+
+  Serial.printf("Wi-Fi not connected (status %d). Retrying...\n", status);
+  startWiFiAttempt();
+}
+
+void scanWiFiNetworks() {
+  Serial.println("Scanning for Wi-Fi networks...");
+  int found = WiFi.scanNetworks();
+  if (found <= 0) {
+    Serial.println("  No networks found (check the antenna / 2.4 GHz).");
+    return;
+  }
+  for (int i = 0; i < found; i++) {
+    bool target = (WiFi.SSID(i) == WIFI_SSID);
+    Serial.printf("  %s (%d dBm)%s\n",
+                  WiFi.SSID(i).c_str(), WiFi.RSSI(i),
+                  target ? "  <-- target SSID" : "");
+  }
+  WiFi.scanDelete();
 }
 
 // Auto-detect the LCD backpack address (PCF8574: 0x20-0x27, PCF8574A: 0x38-0x3F)
@@ -318,16 +360,19 @@ void setup() {
   lcd->setCursor(0, 0);
   lcd->print("Connecting WiFi");
   lcd->setCursor(0, 1);
-  lcd->print("THE METHOD ZONE");
+  lcd->print(WIFI_SSID);
 
   WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  WiFi.setAutoReconnect(false);
+  WiFi.persistent(false);
 
-  int attempts = 0;
-  while (WiFi.status() != WL_CONNECTED && attempts < 20) {
+  scanWiFiNetworks();
+  startWiFiAttempt();
+
+  unsigned long wifiStart = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - wifiStart < 20000) {
     delay(500);
     Serial.print(".");
-    attempts++;
   }
 
   lcd->clear();
@@ -400,17 +445,8 @@ void loop() {
       setPumpPWM(manualPWM);
       statusReason = (manualPWM > 0) ? "MAN ON" : "MAN OFF";
     } else {
-      // AUTO Mode: run a timed 30 s pump burst whenever watering is needed
-      float offThreshold = backendSynced ? rlTargetMoisture : BASE_SOIL_OFF_PCT;
-      float onThreshold  = offThreshold - 15.0f;
-
-      if (!isnan(tempC) && !isnan(humidityPct) &&
-          tempC >= HIGH_TEMP_C && humidityPct <= LOW_HUMIDITY_PCT) {
-        onThreshold  += HEAT_BOOST_PCT;
-        offThreshold += HEAT_BOOST_PCT;
-      }
-
-      bool conditionTriggered = soilPct < onThreshold;
+      // AUTO Mode: trigger a 30 s pump burst whenever soil moisture is below 80%
+      bool conditionTriggered = soilPct < SOIL_TRIGGER_PCT;
       unsigned long now = millis();
 
       if (autoPulseActive) {
@@ -421,7 +457,7 @@ void loop() {
         }
       } else if (conditionTriggered &&
                  (lastPulseEnd == 0 || now - lastPulseEnd >= PUMP_REST_MS)) {
-        // Condition triggered and rest period elapsed: start a new 30 s burst
+        // Soil is below 80% and rest period elapsed: start a new 30 s burst
         autoPulseActive = true;
         autoPulseStart = now;
       }
@@ -429,9 +465,13 @@ void loop() {
       isWatering = autoPulseActive;
 
       if (autoPulseActive) {
-        int desiredPWM = (backendSynced && rlRecommendedPWM > 0)
-                           ? rlRecommendedPWM
-                           : (((offThreshold - soilPct) > 15.0f) ? PWM_FULL : PWM_GENTLE);
+        int desiredPWM;
+        if (backendSynced && rlRecommendedPWM > 0) {
+          desiredPWM = rlRecommendedPWM;
+        } else {
+          float deficit = SOIL_TRIGGER_PCT - soilPct;
+          desiredPWM = (deficit > 15.0f) ? PWM_FULL : PWM_GENTLE;
+        }
         setPumpPWM(desiredPWM);
         statusReason = (desiredPWM >= 200) ? "PUMP HI" : "PUMP LO";
       } else {
