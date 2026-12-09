@@ -181,6 +181,17 @@ Connect your phone to `SolarPump` and open `192.168.4.1` to see live readings an
 
 > SoftAP has no internet by itself, so the **Render dashboard only updates when the ESP32 also connects to a 2.4 GHz Wi-Fi network** (STA). The local page keeps working regardless.
 
+The AP name is exactly **`SolarPump`** (no space, capital S and P). At boot the Serial Monitor should print:
+
+```
+=== Solar Pump Controller booting ===
+SoftAP: started
+SoftAP SSID: SolarPump
+SoftAP IP: 192.168.4.1
+```
+
+If the AP does not appear: confirm the latest `code.ino` was actually uploaded (no compile errors), make sure the board is powered from a strong 5 V supply (Wi-Fi draws a current spike), and toggle your phone’s Wi-Fi off/on. If Serial never prints the boot banner, the sketch did not upload.
+
 **LCD:** the 16x2 I2C address is auto-detected (PCF8574 `0x20-0x27`, PCF8574A `0x38-0x3F`) and the scan is printed to the Serial monitor. If the screen is blank, check the contrast potentiometer, the 5 V/GND wiring and the SDA=21 / SCL=22 connections.
 
 > `firmware/esp32_controller/esp32_controller.ino` is kept as a reference variant (SIM800L SMS + different pin map). Use `code/code.ino` for the LCD build.

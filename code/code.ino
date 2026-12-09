@@ -477,6 +477,10 @@ uint8_t findLCDAddress() {
 
 void setup() {
   Serial.begin(115200);
+  delay(200);
+  Serial.println();
+  Serial.println("=== Solar Pump Controller booting ===");
+
   dht.begin();
 
   pinMode(TRIG_MAIN_TANK, OUTPUT);
@@ -502,21 +506,26 @@ void setup() {
   lcd->setCursor(0, 1);
   lcd->print(WIFI_SSID);
 
-  WiFi.mode(WIFI_AP_STA);
   WiFi.setAutoReconnect(false);
   WiFi.persistent(false);
   WiFi.setSleep(false);
 
+  // Scan first (in STA mode), then start the AP so scanning cannot hide it.
+  WiFi.mode(WIFI_STA);
+  scanWiFiNetworks();
+  delay(200);
+
   // SoftAP fallback so the pump can always be controlled locally.
-  bool apStarted = WiFi.softAP(AP_SSID, AP_PASS);
+  WiFi.mode(WIFI_AP_STA);
+  bool apStarted = WiFi.softAP(AP_SSID, AP_PASS, 1, 0, 4);
   Serial.print("SoftAP: ");
   Serial.println(apStarted ? "started" : "FAILED");
+  Serial.print("SoftAP SSID: ");
+  Serial.println(AP_SSID);
   Serial.print("SoftAP IP: ");
   Serial.println(WiFi.softAPIP());
   setupLocalWebServer();
 
-  scanWiFiNetworks();
-  delay(200);
   startWiFiAttempt();
 
   unsigned long wifiStart = millis();
