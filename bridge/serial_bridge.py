@@ -11,7 +11,7 @@ online FastAPI backend, and writes the command response back to the ESP32:
 
 Usage:
     pip install -r bridge/requirements.txt
-    python bridge/serial_bridge.py --port COM5 --url https://your-app.onrender.com
+    python bridge/serial_bridge.py --port COM13 --url https://your-app.onrender.com
 
 Close the Arduino Serial Monitor before running (it locks the port).
 """
@@ -38,9 +38,39 @@ def pick_port() -> str:
     return ports[0].device
 
 
+def open_serial(port: str, baud: int) -> serial.Serial:
+    """Open the port WITHOUT holding the ESP32 in reset.
+
+    On many ESP32 boards RTS is wired to EN (reset) and DTR to GPIO0.
+    If those lines stay asserted the sketch never runs and the PC reads
+    garbage. We force both low and clear the boot noise.
+    """
+    ser = serial.Serial()
+    ser.port = port
+    ser.baudrate = baud
+    ser.timeout = 1
+    try:
+        ser.dtr = False
+        ser.rts = False
+    except serial.SerialException:
+        pass
+    ser.open()
+    try:
+        # Reset into normal boot: GPIO0 high (DTR low), pulse EN low (RTS high).
+        ser.dtr = False
+        ser.rts = True
+        time.sleep(0.15)
+        ser.rts = False
+    except serial.SerialException:
+        pass
+    time.sleep(1.5)
+    ser.reset_input_buffer()
+    return ser
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="ESP32 serial -> Render bridge")
-    parser.add_argument("--port", help="Serial port, e.g. COM5 or /dev/ttyUSB0")
+    parser.add_argument("--port", help="Serial port, e.g. COM13 or /dev/ttyUSB0")
     parser.add_argument("--baud", type=int, default=115200)
     parser.add_argument(
         "--url",
@@ -59,13 +89,19 @@ def main() -> None:
 
     while True:
         try:
-            with serial.Serial(port, args.baud, timeout=1) as ser:
+            with open_serial(port, args.baud) as ser:
                 print(f"Connected to {port}. Waiting for TEL: lines...")
-                time.sleep(2)  # allow the ESP32 to reset after opening the port
+                last_tel = 0.0
 
                 while True:
                     raw = ser.readline()
                     if not raw:
+                        if last_tel and time.time() - last_tel > 10:
+                            print(
+                                "[WARN] No TEL: lines for 10 s. Check the board is "
+                                "running code.ino (USB Bridge Mode) and the baud rate."
+                            )
+                            last_tel = time.time()
                         continue
 
                     line = raw.decode("utf-8", errors="ignore").strip()
@@ -73,13 +109,16 @@ def main() -> None:
                         continue
 
                     if not line.startswith("TEL:"):
-                        print(f"[ESP32] {line}")
+                        # Boot log / debug output. Keep the console readable.
+                        print(f"[ESP32] {line[:110]}")
                         continue
+
+                    last_tel = time.time()
 
                     try:
                         payload = json.loads(line[4:])
                     except json.JSONDecodeError:
-                        print(f"[WARN] Bad telemetry JSON: {line[4:]}")
+                        print(f"[WARN] Bad telemetry JSON: {line[4:][:110]}")
                         continue
 
                     try:
