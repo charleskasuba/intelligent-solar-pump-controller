@@ -265,9 +265,26 @@ void syncWithDashboard(float soilPct, float tempC, float humidityPct,
   http.end();
 }
 
+const char* wifiStatusText(wl_status_t status) {
+  switch (status) {
+    case WL_IDLE_STATUS:     return "IDLE / connecting";
+    case WL_NO_SSID_AVAIL:   return "SSID not found (2.4 GHz? wrong name?)";
+    case WL_SCAN_COMPLETED:  return "scan completed";
+    case WL_CONNECTED:       return "connected";
+    case WL_CONNECT_FAILED:  return "connect failed (wrong password / WPA3?)";
+    case WL_CONNECTION_LOST: return "connection lost";
+    case WL_DISCONNECTED:    return "disconnected";
+    default:                 return "unknown";
+  }
+}
+
 void startWiFiAttempt() {
   Serial.print("Connecting to Wi-Fi SSID: ");
   Serial.println(WIFI_SSID);
+  Serial.print("Password length: ");
+  Serial.println(strlen(WIFI_PASS));
+
+  WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   wifiAttemptStart = millis();
   wifiConnecting = true;
@@ -287,12 +304,26 @@ void ensureWiFi() {
 
   unsigned long now = millis();
 
+  // An explicit failure means the attempt finished; safe to retry sooner.
+  if (status == WL_CONNECT_FAILED ||
+      status == WL_NO_SSID_AVAIL ||
+      status == WL_CONNECTION_LOST) {
+    wifiConnecting = false;
+  }
+
   // Never call WiFi.begin() while the stack is still trying to connect,
   // otherwise the ESP32 logs "sta is connecting, cannot set config".
-  unsigned long waitMs = wifiConnecting ? 25000UL : 15000UL;
-  if (now - wifiAttemptStart < waitMs) return;
+  unsigned long waitMs = wifiConnecting ? 25000UL : 10000UL;
+  if (now - wifiAttemptStart < waitMs) {
+    static unsigned long lastStatusPrint = 0;
+    if (now - lastStatusPrint >= 5000) {
+      lastStatusPrint = now;
+      Serial.printf("WiFi status: %s [%d]\n", wifiStatusText(status), status);
+    }
+    return;
+  }
 
-  Serial.printf("Wi-Fi not connected (status %d). Retrying...\n", status);
+  Serial.printf("Wi-Fi not connected (%s). Retrying...\n", wifiStatusText(status));
   startWiFiAttempt();
 }
 
@@ -365,15 +396,24 @@ void setup() {
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(false);
   WiFi.persistent(false);
+  WiFi.setSleep(false);
 
   scanWiFiNetworks();
+  WiFi.mode(WIFI_STA);
+  delay(200);
   startWiFiAttempt();
 
   unsigned long wifiStart = millis();
+  unsigned long lastPrint = 0;
   while (WiFi.status() != WL_CONNECTED && millis() - wifiStart < 20000) {
     delay(500);
     Serial.print(".");
+    if (millis() - lastPrint >= 5000) {
+      lastPrint = millis();
+      Serial.printf(" [%s]", wifiStatusText(WiFi.status()));
+    }
   }
+  Serial.println();
 
   lcd->clear();
   lcd->setCursor(0, 0);

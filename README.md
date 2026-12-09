@@ -161,7 +161,13 @@ Battery monitoring uses GPIO 35 through a resistor divider. Set `BATTERY_DIVIDER
 
 It then rests 60 s (`PUMP_REST_MS`) before another burst if the soil is still below 80%. Full flow is used when it is hot (`>= 32 °C`) or when the moisture deficit is large; otherwise gentle flow. If the main tank is below 35% it always uses gentle flow to ration water. Safety cutoffs remain: main tank < 15% and greenhouse tank > 90%. The greenhouse level never starts the pump. Manual mode still runs continuously.
 
-**Wi-Fi troubleshooting:** the ESP32 only supports **2.4 GHz** networks and WPA2. At boot the sketch scans for networks and prints each SSID to the Serial Monitor (115200 baud), marking the target SSID. If your SSID is not listed, move closer or enable the 2.4 GHz band (on iPhone turn on "Maximize Compatibility"; on Android set the hotspot band to 2.4 GHz). The reconnect logic waits for an attempt to finish before retrying, avoiding the `sta is connecting, cannot set config` error.
+**Wi-Fi troubleshooting:** the ESP32 only supports **2.4 GHz** networks and WPA2. At boot the sketch scans for networks and prints each SSID to the Serial Monitor (115200 baud), marking the target SSID. It then prints the connection status every 5 s:
+
+- `SSID not found` — wrong SSID, hotspot off, or a 5 GHz-only hotspot.
+- `connect failed (wrong password / WPA3?)` — re-check the password; set security to WPA2.
+- `connected` — the IP address is printed.
+
+If your SSID is not listed, move closer or enable the 2.4 GHz band (on iPhone turn on "Maximize Compatibility"; on Android set the hotspot band to 2.4 GHz). The reconnect logic waits for an attempt to finish before retrying, avoiding the `sta is connecting, cannot set config` error.
 
 **LCD:** the 16x2 I2C address is auto-detected (PCF8574 `0x20-0x27`, PCF8574A `0x38-0x3F`) and the scan is printed to the Serial monitor. If the screen is blank, check the contrast potentiometer, the 5 V/GND wiring and the SDA=21 / SCL=22 connections.
 
