@@ -345,19 +345,27 @@ void ensureWiFi() {
 }
 
 void scanWiFiNetworks() {
-  Serial.println("Scanning for Wi-Fi networks...");
+  Serial.println("Scanning for 2.4 GHz Wi-Fi networks...");
   int found = WiFi.scanNetworks();
   if (found <= 0) {
     Serial.println("  No networks found (check the antenna / 2.4 GHz).");
     return;
   }
+
+  bool targetFound = false;
   for (int i = 0; i < found; i++) {
     bool target = (WiFi.SSID(i) == WIFI_SSID);
+    if (target) targetFound = true;
     Serial.printf("  %s (%d dBm)%s\n",
                   WiFi.SSID(i).c_str(), WiFi.RSSI(i),
                   target ? "  <-- target SSID" : "");
   }
   WiFi.scanDelete();
+
+  if (!targetFound) {
+    Serial.println("  Target SSID NOT found in the 2.4 GHz scan.");
+    Serial.println("  The hotspot is probably 5 GHz, turned off, or has a different name.");
+  }
 }
 
 // ==================== LOCAL SOFTAP WEB PAGE ====================
