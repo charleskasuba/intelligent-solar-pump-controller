@@ -192,6 +192,24 @@ SoftAP IP: 192.168.4.1
 
 If the AP does not appear: confirm the latest `code.ino` was actually uploaded (no compile errors), make sure the board is powered from a strong 5 V supply (Wi-Fi draws a current spike), and toggle your phone’s Wi-Fi off/on. If Serial never prints the boot banner, the sketch did not upload.
 
+### USB serial bridge (no ESP32 Wi-Fi at all)
+
+If the ESP32 Wi-Fi/SoftAP cannot be used, keep `USE_SERIAL_BRIDGE = true` at the top of `code/code.ino`. The ESP32 then skips all Wi-Fi/SoftAP code and instead:
+
+- prints `TEL:{...}` JSON over USB Serial every 3 seconds, and
+- reads `CMD:{...}` lines from the PC and applies `mode` / `manual_pwm`.
+
+Run the bridge on the PC (close the Arduino Serial Monitor first, it locks the port):
+
+```bash
+pip install -r bridge/requirements.txt
+python bridge/serial_bridge.py --port COM5 --url https://your-app.onrender.com
+```
+
+Find the port in Device Manager (e.g. `COM5`). The bridge POSTs each `TEL:` to `/api/telemetry`, then writes the returned command back to the ESP32 as `CMD:`. The Render dashboard (including its controls) works normally because the PC is now the ESP32's network link.
+
+Set `USE_SERIAL_BRIDGE = false` to go back to direct ESP32 Wi-Fi/SoftAP.
+
 **LCD:** the 16x2 I2C address is auto-detected (PCF8574 `0x20-0x27`, PCF8574A `0x38-0x3F`) and the scan is printed to the Serial monitor. If the screen is blank, check the contrast potentiometer, the 5 V/GND wiring and the SDA=21 / SCL=22 connections.
 
 > `firmware/esp32_controller/esp32_controller.ino` is kept as a reference variant (SIM800L SMS + different pin map). Use `code/code.ino` for the LCD build.

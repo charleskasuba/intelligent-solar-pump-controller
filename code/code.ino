@@ -17,6 +17,11 @@ const char* WIFI_PASS = "password";
 const char* AP_SSID = "SolarPump";
 const char* AP_PASS = "pump12345";   // must be at least 8 characters
 
+// ==================== TRANSPORT MODE ====================
+// true  = USB serial bridge (PC forwards serial data to Render; ESP32 Wi-Fi not used)
+// false = ESP32 connects to Wi-Fi / SoftAP directly
+const bool USE_SERIAL_BRIDGE = true;
+
 // Render backend endpoint (HTTPS). Update the host if your Render URL differs.
 const char* SERVER_URL = "https://intelligent-solar-pump-controller.onrender.com/api/telemetry";
 
@@ -295,6 +300,63 @@ const char* wifiStatusText(wl_status_t status) {
   }
 }
 
+// ==================== USB SERIAL BRIDGE ====================
+void sendSerialTelemetry(float soilPct, float tempC, float humidityPct,
+                         float mainTankPct, float ghTankPct, bool safetyLockout,
+                         float batteryVoltage, int batteryPct) {
+  StaticJsonDocument<512> doc;
+  doc["soil_moisture"] = soilPct;
+  doc["temperature"] = isnan(tempC) ? 0.0 : tempC;
+  doc["humidity"] = isnan(humidityPct) ? 0.0 : humidityPct;
+  doc["main_tank_level"] = mainTankPct < 0.0f ? 0.0 : mainTankPct;
+  doc["gh_tank_level"] = ghTankPct < 0.0f ? 0.0 : ghTankPct;
+  doc["pump_pwm"] = currentPWM;
+  doc["mode"] = controlMode;
+  doc["safety_lockout"] = safetyLockout;
+  doc["battery_voltage"] = batteryVoltage;
+  doc["battery_percent"] = batteryPct;
+
+  Serial.print("TEL:");
+  serializeJson(doc, Serial);
+  Serial.println();
+}
+
+void readSerialCommands() {
+  static String line = "";
+
+  while (Serial.available()) {
+    char c = (char)Serial.read();
+
+    if (c == '\n') {
+      line.trim();
+      if (line.startsWith("CMD:")) {
+        StaticJsonDocument<512> doc;
+        if (!deserializeJson(doc, line.substring(4))) {
+          if (doc.containsKey("mode")) {
+            String m = doc["mode"].as<String>();
+            m.toUpperCase();
+            if (m == "AUTO" || m == "MANUAL") controlMode = m;
+          }
+          if (doc.containsKey("manual_pwm")) {
+            manualPWM = constrain(doc["manual_pwm"].as<int>(), 0, 255);
+          }
+          if (doc.containsKey("recommended_pwm")) {
+            rlRecommendedPWM = doc["recommended_pwm"] | rlRecommendedPWM;
+          }
+          if (doc.containsKey("target_moisture")) {
+            rlTargetMoisture = doc["target_moisture"] | rlTargetMoisture;
+          }
+          backendSynced = true;
+        }
+      }
+      line = "";
+    } else if (c != '\r') {
+      line += c;
+      if (line.length() > 600) line = "";
+    }
+  }
+}
+
 void startWiFiAttempt() {
   Serial.print("Connecting to Wi-Fi SSID: ");
   Serial.println(WIFI_SSID);
@@ -510,6 +572,17 @@ void setup() {
   lcd->backlight();
   lcd->clear();
   lcd->setCursor(0, 0);
+
+  if (USE_SERIAL_BRIDGE) {
+    Serial.println("SERIAL BRIDGE MODE: Wi-Fi disabled, using USB serial.");
+    Serial.println("Send TEL: lines to the PC bridge; it will POST to Render.");
+    lcd->print("USB Bridge Mode");
+    lcd->setCursor(0, 1);
+    lcd->print("115200 baud");
+    delay(1000);
+    return;  // skip all Wi-Fi setup
+  }
+
   lcd->print("Connecting WiFi");
   lcd->setCursor(0, 1);
   lcd->print(WIFI_SSID);
@@ -567,8 +640,12 @@ void setup() {
 }
 
 void loop() {
-  ensureWiFi();
-  server.handleClient();
+  if (!USE_SERIAL_BRIDGE) {
+    ensureWiFi();
+    server.handleClient();
+  }
+
+  readSerialCommands();
 
   float tempC = dht.readTemperature();
   float humidityPct = dht.readHumidity();
@@ -677,21 +754,27 @@ void loop() {
     }
   }
 
-  // 3. Send Data & Fetch Commands from Dashboard
+  // 3. Send telemetry (USB bridge or Wi-Fi) and receive commands
   if (millis() - lastSyncTime >= SYNC_INTERVAL_MS) {
     lastSyncTime = millis();
-    syncWithDashboard(soilPct, tempC, humidityPct, mainTankPct, ghTankPct,
-                      safetyLockout, batteryVoltage, batteryPct);
+    if (USE_SERIAL_BRIDGE) {
+      sendSerialTelemetry(soilPct, tempC, humidityPct, mainTankPct, ghTankPct,
+                          safetyLockout, batteryVoltage, batteryPct);
+    } else {
+      syncWithDashboard(soilPct, tempC, humidityPct, mainTankPct, ghTankPct,
+                        safetyLockout, batteryVoltage, batteryPct);
+    }
   }
 
   gStatus = statusReason;
 
   updateLCD(tempC, humidityPct, soilPct, mainTankPct, ghTankPct);
 
-  // Service the local SoftAP web page while waiting for the next sensor cycle
+  // Service the local page / serial commands while waiting for the next cycle
   unsigned long waitStart = millis();
   while (millis() - waitStart < 2000) {
-    server.handleClient();
+    if (!USE_SERIAL_BRIDGE) server.handleClient();
+    readSerialCommands();
     delay(10);
   }
 }
