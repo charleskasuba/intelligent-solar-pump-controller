@@ -53,6 +53,7 @@ const float BATTERY_FULL_V  = 12.56f;  // 100% (12.34 V ~ 89%)
 // ==================== PUMP OPERATING CONDITIONS ====================
 const float MAIN_TANK_MIN_PCT    = 15.0; // Dry-run cutoff below 15%
 const float MAIN_TANK_RESUME_PCT = 20.0; // Resume threshold after dry-run lockout
+const float GH_TANK_MIN_PCT      = 30.0; // Refill greenhouse reservoir below 30%
 const float GH_TANK_MAX_PCT      = 90.0; // Overflow cutoff above 90%
 
 const float BASE_SOIL_ON_PCT     = 50.0; // Legacy reference
@@ -445,8 +446,11 @@ void loop() {
       setPumpPWM(manualPWM);
       statusReason = (manualPWM > 0) ? "MAN ON" : "MAN OFF";
     } else {
-      // AUTO Mode: trigger a 30 s pump burst whenever soil moisture is below 80%
-      bool conditionTriggered = soilPct < SOIL_TRIGGER_PCT;
+      // AUTO Mode: local sensor control only (temperature, moisture, tank levels)
+      bool soilDry = soilPct < SOIL_TRIGGER_PCT;      // moisture below 80%
+      bool ghLow   = ghTankPct < GH_TANK_MIN_PCT;     // greenhouse reservoir needs water
+      bool conditionTriggered = soilDry || ghLow;
+
       unsigned long now = millis();
 
       if (autoPulseActive) {
@@ -457,7 +461,7 @@ void loop() {
         }
       } else if (conditionTriggered &&
                  (lastPulseEnd == 0 || now - lastPulseEnd >= PUMP_REST_MS)) {
-        // Soil is below 80% and rest period elapsed: start a new 30 s burst
+        // A sensor condition triggered and the rest period elapsed: new 30 s burst
         autoPulseActive = true;
         autoPulseStart = now;
       }
@@ -465,15 +469,28 @@ void loop() {
       isWatering = autoPulseActive;
 
       if (autoPulseActive) {
-        int desiredPWM;
-        if (backendSynced && rlRecommendedPWM > 0) {
-          desiredPWM = rlRecommendedPWM;
-        } else {
-          float deficit = SOIL_TRIGGER_PCT - soilPct;
-          desiredPWM = (deficit > 15.0f) ? PWM_FULL : PWM_GENTLE;
+        int desiredPWM = PWM_GENTLE;
+        float deficit = SOIL_TRIGGER_PCT - soilPct;
+
+        if (ghLow) {
+          // Refilling the greenhouse reservoir
+          desiredPWM = (mainTankPct < 35.0f) ? PWM_GENTLE : PWM_FULL;
+        } else if (tempC >= HIGH_TEMP_C || deficit > 15.0f) {
+          // Hot conditions or a large moisture deficit -> full flow
+          desiredPWM = PWM_FULL;
         }
+
+        // Low main tank -> ration water
+        if (mainTankPct < 35.0f) {
+          desiredPWM = PWM_GENTLE;
+        }
+
         setPumpPWM(desiredPWM);
-        statusReason = (desiredPWM >= 200) ? "PUMP HI" : "PUMP LO";
+        if (ghLow) {
+          statusReason = "FILL GH";
+        } else {
+          statusReason = (desiredPWM >= 200) ? "PUMP HI" : "PUMP LO";
+        }
       } else {
         setPumpPWM(0);
         statusReason = conditionTriggered ? "WAIT" : "SOIL OK";
