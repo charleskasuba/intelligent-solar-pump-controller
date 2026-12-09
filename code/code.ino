@@ -9,8 +9,8 @@
 // ==================== WIFI & BACKEND CONFIGURATION ====================
 // Everything is configured in this single file. No secrets.h needed.
 // Replace the two placeholder lines with your own Wi-Fi details before flashing.
-const char* WIFI_SSID = "YOUR_WIFI_SSID";
-const char* WIFI_PASS = "YOUR_WIFI_PASSWORD";
+const char* WIFI_SSID = "Helping The Poor is my passion";
+const char* WIFI_PASS = "Aggrey91";
 
 // Render backend endpoint (HTTPS). Update the host if your Render URL differs.
 const char* SERVER_URL = "https://intelligent-solar-pump-controller.onrender.com/api/telemetry";
@@ -34,8 +34,8 @@ const char* SERVER_URL = "https://intelligent-solar-pump-controller.onrender.com
 // 12V battery monitor through a resistor divider (ADC1 input-only pin)
 #define BATTERY_PIN 35
 
-// I2C 16x2 LCD (SDA = GPIO 21, SCL = GPIO 22)
-LiquidCrystal_I2C lcd(0x27, 16, 2);
+// I2C 16x2 LCD (SDA = GPIO 21, SCL = GPIO 22). Address is auto-detected (0x27 or 0x3F).
+LiquidCrystal_I2C* lcd = nullptr;
 
 // ==================== TANK & SENSOR CALIBRATION ====================
 const float MAIN_TANK_HEIGHT_CM = 50.0;
@@ -68,9 +68,17 @@ const int PUMP_MIN_PWM = 100;
 const int PWM_GENTLE   = 155;
 const int PWM_FULL     = 230;
 
+// ==================== TIMED PUMP CYCLE ====================
+// When a watering condition triggers, the pump runs for 30 seconds, then rests.
+const unsigned long PUMP_RUN_MS  = 30000UL;  // 30 s pump burst
+const unsigned long PUMP_REST_MS = 60000UL;  // 60 s rest before the next burst
+
 // ==================== STATE VARIABLES ====================
 int currentPWM = 0;
 bool isWatering = false;
+bool autoPulseActive = false;
+unsigned long autoPulseStart = 0;
+unsigned long lastPulseEnd = 0;
 bool dryRunLockout = false;
 bool showTankPage = false;
 String statusReason = "IDLE";
@@ -156,35 +164,37 @@ void setPumpPWM(int targetPWM) {
 }
 
 void updateLCD(float tempC, float humidityPct, float soilPct, float mainTankPct, float ghTankPct) {
-  lcd.clear();
+  if (lcd == nullptr) return;
+
+  lcd->clear();
 
   if (!showTankPage) {
-    lcd.setCursor(0, 0);
-    lcd.print("S:");
-    lcd.print(soilPct, 0);
-    lcd.print("% ");
-    lcd.print(statusReason);
+    lcd->setCursor(0, 0);
+    lcd->print("S:");
+    lcd->print(soilPct, 0);
+    lcd->print("% ");
+    lcd->print(statusReason);
 
-    lcd.setCursor(0, 1);
+    lcd->setCursor(0, 1);
     if (!isnan(tempC) && !isnan(humidityPct)) {
-      lcd.print("T:");
-      lcd.print(tempC, 1);
-      lcd.print("C H:");
-      lcd.print(humidityPct, 0);
-      lcd.print("%");
+      lcd->print("T:");
+      lcd->print(tempC, 1);
+      lcd->print("C H:");
+      lcd->print(humidityPct, 0);
+      lcd->print("%");
     } else {
-      lcd.print("DHT22 Read Err");
+      lcd->print("DHT22 Read Err");
     }
   } else {
-    lcd.setCursor(0, 0);
-    lcd.print("M:");
-    lcd.print(mainTankPct >= 0.0f ? String(mainTankPct, 0) + "%" : "ERR");
-    lcd.print(" GH:");
-    lcd.print(ghTankPct >= 0.0f ? String(ghTankPct, 0) + "%" : "ERR");
+    lcd->setCursor(0, 0);
+    lcd->print("M:");
+    lcd->print(mainTankPct >= 0.0f ? String(mainTankPct, 0) + "%" : "ERR");
+    lcd->print(" GH:");
+    lcd->print(ghTankPct >= 0.0f ? String(ghTankPct, 0) + "%" : "ERR");
 
-    lcd.setCursor(0, 1);
-    lcd.print(WiFi.status() == WL_CONNECTED ? "WiFi:OK " : "WiFi:-- ");
-    lcd.print(controlMode);
+    lcd->setCursor(0, 1);
+    lcd->print(WiFi.status() == WL_CONNECTED ? "WiFi:OK " : "WiFi:-- ");
+    lcd->print(controlMode);
   }
 
   showTankPage = !showTankPage;
@@ -260,6 +270,27 @@ void ensureWiFi() {
   WiFi.begin(WIFI_SSID, WIFI_PASS);
 }
 
+// Auto-detect the LCD backpack address (PCF8574: 0x20-0x27, PCF8574A: 0x38-0x3F)
+uint8_t findLCDAddress() {
+  uint8_t preferred = 0;
+  uint8_t candidate = 0;
+
+  Serial.println("I2C scan:");
+  for (uint8_t addr = 1; addr < 127; addr++) {
+    Wire.beginTransmission(addr);
+    if (Wire.endTransmission() == 0) {
+      Serial.printf("  found 0x%02X\n", addr);
+      if ((addr == 0x27 || addr == 0x3F) && preferred == 0) {
+        preferred = addr;
+      } else if (((addr >= 0x20 && addr <= 0x27) ||
+                  (addr >= 0x38 && addr <= 0x3F)) && candidate == 0) {
+        candidate = addr;
+      }
+    }
+  }
+  return preferred != 0 ? preferred : candidate;
+}
+
 // ==================== SETUP & LOOP ====================
 
 void setup() {
@@ -275,12 +306,19 @@ void setup() {
   ledcWrite(PUMP_PWM_PIN, 0);
 
   Wire.begin(21, 22);
-  lcd.init();
-  lcd.backlight();
-  lcd.setCursor(0, 0);
-  lcd.print("Connecting WiFi");
-  lcd.setCursor(0, 1);
-  lcd.print("THE METHOD ZONE");
+  uint8_t lcdAddr = findLCDAddress();
+  if (lcdAddr == 0) {
+    Serial.println("LCD not found on 0x27/0x3F, trying 0x27 anyway");
+    lcdAddr = 0x27;
+  }
+  lcd = new LiquidCrystal_I2C(lcdAddr, 16, 2);
+  lcd->init();
+  lcd->backlight();
+  lcd->clear();
+  lcd->setCursor(0, 0);
+  lcd->print("Connecting WiFi");
+  lcd->setCursor(0, 1);
+  lcd->print("THE METHOD ZONE");
 
   WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
@@ -292,18 +330,18 @@ void setup() {
     attempts++;
   }
 
-  lcd.clear();
-  lcd.setCursor(0, 0);
+  lcd->clear();
+  lcd->setCursor(0, 0);
   if (WiFi.status() == WL_CONNECTED) {
     Serial.println("\nWiFi Connected! IP: " + WiFi.localIP().toString());
-    lcd.print("WiFi Connected");
-    lcd.setCursor(0, 1);
-    lcd.print(WiFi.localIP().toString());
+    lcd->print("WiFi Connected");
+    lcd->setCursor(0, 1);
+    lcd->print(WiFi.localIP().toString());
   } else {
     Serial.println("\nWiFi Offline - Running Local Rules");
-    lcd.print("WiFi Offline");
-    lcd.setCursor(0, 1);
-    lcd.print("Local Mode Active");
+    lcd->print("WiFi Offline");
+    lcd->setCursor(0, 1);
+    lcd->print("Local Mode Active");
   }
   delay(1500);
 }
@@ -348,14 +386,21 @@ void loop() {
     }
   }
 
+  // Cancel any running pulse if a safety interlock engages
+  if (safetyLockout && autoPulseActive) {
+    autoPulseActive = false;
+    lastPulseEnd = millis();
+  }
+
   // 2. Normal Operation (When Safe)
   if (!safetyLockout) {
     if (controlMode == "MANUAL") {
-      // Dashboard Manual Override
+      // Dashboard Manual Override (runs until changed)
+      autoPulseActive = false;
       setPumpPWM(manualPWM);
       statusReason = (manualPWM > 0) ? "MAN ON" : "MAN OFF";
     } else {
-      // AUTO Mode: Combine Dashboard RL Target/PWM with Local Hysteresis Safety
+      // AUTO Mode: run a timed 30 s pump burst whenever watering is needed
       float offThreshold = backendSynced ? rlTargetMoisture : BASE_SOIL_OFF_PCT;
       float onThreshold  = offThreshold - 15.0f;
 
@@ -365,13 +410,25 @@ void loop() {
         offThreshold += HEAT_BOOST_PCT;
       }
 
-      if (!isWatering && soilPct < onThreshold) {
-        isWatering = true;
-      } else if (isWatering && soilPct >= offThreshold) {
-        isWatering = false;
+      bool conditionTriggered = soilPct < onThreshold;
+      unsigned long now = millis();
+
+      if (autoPulseActive) {
+        // Stop after the 30 second burst
+        if (now - autoPulseStart >= PUMP_RUN_MS) {
+          autoPulseActive = false;
+          lastPulseEnd = now;
+        }
+      } else if (conditionTriggered &&
+                 (lastPulseEnd == 0 || now - lastPulseEnd >= PUMP_REST_MS)) {
+        // Condition triggered and rest period elapsed: start a new 30 s burst
+        autoPulseActive = true;
+        autoPulseStart = now;
       }
 
-      if (isWatering) {
+      isWatering = autoPulseActive;
+
+      if (autoPulseActive) {
         int desiredPWM = (backendSynced && rlRecommendedPWM > 0)
                            ? rlRecommendedPWM
                            : (((offThreshold - soilPct) > 15.0f) ? PWM_FULL : PWM_GENTLE);
@@ -379,7 +436,7 @@ void loop() {
         statusReason = (desiredPWM >= 200) ? "PUMP HI" : "PUMP LO";
       } else {
         setPumpPWM(0);
-        statusReason = "SOIL OK";
+        statusReason = conditionTriggered ? "WAIT" : "SOIL OK";
       }
     }
   }
