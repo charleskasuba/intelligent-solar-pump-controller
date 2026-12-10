@@ -214,7 +214,8 @@ void syncWithDashboard(float soilPct, float tempC, float humidityPct,
   }
 
   HTTPClient http;
-  http.setTimeout(8000);  // allow time for a cold Render instance to wake
+  http.setConnectTimeout(15000);
+  http.setTimeout(20000);  // allow time for a cold Render instance to wake
 
   String serverUrl = String(SERVER_URL);
   if (serverUrl.startsWith("https")) {
@@ -254,8 +255,24 @@ void syncWithDashboard(float soilPct, float tempC, float humidityPct,
     }
   } else {
     backendSynced = false;
-    Serial.print("Dashboard POST failed, HTTP code: ");
-    Serial.println(httpCode);
+    Serial.printf("Dashboard POST failed: %d (%s)\n",
+                  httpCode, http.errorToString(httpCode).c_str());
+
+    if (httpCode == -1) {
+      Serial.printf("  IP: %s  GW: %s  DNS: %s  RSSI: %d dBm\n",
+                    WiFi.localIP().toString().c_str(),
+                    WiFi.gatewayIP().toString().c_str(),
+                    WiFi.dnsIP().toString().c_str(),
+                    WiFi.RSSI());
+
+      IPAddress renderIp;
+      if (WiFi.hostByName("intelligent-solar-pump-controller.onrender.com", renderIp)) {
+        Serial.print("  Render DNS resolved: ");
+        Serial.println(renderIp);
+      } else {
+        Serial.println("  Render DNS lookup FAILED -> the hotspot has no internet?");
+      }
+    }
   }
 
   http.end();
@@ -425,6 +442,18 @@ void setup() {
   lcd->setCursor(0, 0);
   if (WiFi.status() == WL_CONNECTED) {
     Serial.println("WiFi Connected! IP: " + WiFi.localIP().toString());
+    Serial.print("Gateway: "); Serial.println(WiFi.gatewayIP());
+    Serial.print("DNS: "); Serial.println(WiFi.dnsIP());
+    Serial.printf("RSSI: %d dBm\n", WiFi.RSSI());
+
+    IPAddress renderIp;
+    if (WiFi.hostByName("intelligent-solar-pump-controller.onrender.com", renderIp)) {
+      Serial.print("Render DNS resolved: ");
+      Serial.println(renderIp);
+    } else {
+      Serial.println("Render DNS lookup FAILED at boot -> no internet on this Wi-Fi?");
+    }
+
     lcd->print("WiFi Connected");
     lcd->setCursor(0, 1);
     lcd->print(WiFi.localIP().toString());
