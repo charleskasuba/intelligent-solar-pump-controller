@@ -47,7 +47,7 @@ function pctText(value) {
 
 async function fetchSystemState() {
   try {
-    const res = await fetch(`${API_BASE}/api/state`);
+    const res = await fetch(`${API_BASE}/api/state?t=${Date.now()}`, { cache: "no-store" });
     const data = await res.json();
 
     const hasTelemetry = !!data.has_telemetry;

@@ -50,7 +50,9 @@ const float BATTERY_EMPTY_V = 10.5f;   // 0%
 const float BATTERY_FULL_V  = 12.56f;  // 100% (12.34 V ~ 89%)
 
 // ==================== PUMP OPERATING CONDITIONS ====================
-// Tank levels are display/alert only and never control the pump.
+// The reservoir tank only blocks pumping when it is too low.
+const float RESERVOIR_MIN_PCT    = 30.0;
+
 const float BASE_SOIL_OFF_PCT    = 65.0; // Target moisture fallback
 
 // Pump trigger 1: soil moisture below 65% -> 30 s burst.
@@ -505,9 +507,25 @@ void loop() {
   float batteryVoltage = readBatteryVoltage();
   int batteryPct = batteryPercentFromVoltage(batteryVoltage);
 
-  // Tank levels are for display / dashboard alerts only.
-  // The pump is decided ONLY by temperature and soil moisture.
+  // Hold the last valid ultrasonic reading so brief sensor timeouts do not
+  // make the tank jump to 0 on the web dashboard.
+  static float lastMainTankPct = -1.0f;
+  static float lastGhTankPct = -1.0f;
+  if (mainTankPct >= 0.0f) lastMainTankPct = mainTankPct;
+  else mainTankPct = lastMainTankPct;
+  if (ghTankPct >= 0.0f) lastGhTankPct = ghTankPct;
+  else ghTankPct = lastGhTankPct;
+
   bool safetyLockout = false;
+
+  // Reservoir safety: do not pump when the reservoir is below 30%.
+  if (ghTankPct >= 0.0f && ghTankPct < RESERVOIR_MIN_PCT) {
+    safetyLockout = true;
+    isWatering = false;
+    autoPulseActive = false;
+    setPumpPWM(0);
+    statusReason = "RES LOW";
+  }
 
   // 2. Normal Operation
   if (!safetyLockout) {

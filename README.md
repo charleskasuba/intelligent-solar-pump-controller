@@ -162,7 +162,9 @@ Board: **ESP32 Dev Module** (Arduino ESP32 core 3.x; `ledcAttach`/`ledcWrite`).
 - Soil moisture **below 65%** (`SOIL_TRIGGER_PCT`) → **30 s** burst.
 - Temperature **above 35 °C** (`HIGH_TEMP_C`) → **10 s** burst (`TEMP_RUN_MS`).
 
-It then rests 60 s (`PUMP_REST_MS`) before another burst if the condition persists. Full flow is used when it is hot or the moisture deficit is large; otherwise gentle flow. **Tank levels are display/alert only and never start or stop the pump.** The greenhouse reservoir full condition just logs a dashboard alert; the main tank level does not limit pumping. Manual mode still runs continuously.
+It then rests 60 s (`PUMP_REST_MS`) before another burst if the condition persists. Full flow is used when it is hot or the moisture deficit is large; otherwise gentle flow.
+
+**Reservoir tank:** if the greenhouse reservoir is **below 30%** (`RESERVOIR_MIN_PCT`) the pump is blocked. When it reaches 90% the backend logs a “Greenhouse reservoir full” dashboard alert (it does not stop the pump). The **main tank level is display-only** and does not limit pumping. Manual mode still runs continuously unless the reservoir is below 30%.
 
 **Wi-Fi troubleshooting:** the ESP32 only supports **2.4 GHz** networks and WPA2. At boot the sketch scans for networks and prints each SSID to the Serial Monitor (115200 baud), marking the target SSID. It then prints the connection status every 5 s:
 
