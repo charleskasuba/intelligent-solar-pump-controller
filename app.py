@@ -104,7 +104,7 @@ system_state = {
     "manual_pwm": 0,
     "recommended_pwm": None,
     "safety_lockout": None,
-    # Seeded per request; overwritten by ESP32 battery telemetry when available.
+    # Simulated, fixed battery values for the web dashboard (never from ESP32).
     "battery_percent": 89.0,
     "battery_voltage": 12.34,
     "solar_irradiance": 0.0,   # local solar forecast, not an ESP32 sensor
@@ -126,6 +126,7 @@ system_state = {
 # ==================== EVENT / ALERT LOG ====================
 GAP_THRESHOLD_S = 20
 MAX_EVENTS = 200
+GH_FULL_ALERT_PCT = 90.0
 
 _event_lock = threading.Lock()
 _event_seq = 0
@@ -133,6 +134,7 @@ event_log = []
 _last_mode = None
 _last_lockout = None
 _last_packet_epoch = None
+_last_gh_full = None
 
 
 def log_event(category: str, severity: str, title: str, detail: str = ""):
@@ -762,7 +764,7 @@ def healthz():
 
 @app.post("/api/telemetry")
 def receive_telemetry(data: TelemetryPayload):
-    global _last_mode, _last_lockout, _last_packet_epoch
+    global _last_mode, _last_lockout, _last_packet_epoch, _last_gh_full
 
     now_epoch = time.time()
     if _last_packet_epoch is None:
@@ -783,14 +785,21 @@ def receive_telemetry(data: TelemetryPayload):
     system_state["main_tank_level"] = round(data.main_tank_level, 1)
     system_state["gh_tank_level"] = round(data.gh_tank_level, 1)
     system_state["pump_pwm"] = data.pump_pwm
-    if data.battery_percent is not None:
-        system_state["battery_percent"] = round(
-            max(0.0, min(100.0, data.battery_percent)), 1
-        )
-    if data.battery_voltage is not None:
-        system_state["battery_voltage"] = round(data.battery_voltage, 2)
+    # Battery is a fixed simulated web value; ignore any battery fields the
+    # ESP32 may send. system_state["battery_percent"/"voltage"] stay constant.
     system_state["last_updated"] = datetime.now().strftime("%H:%M:%S")
     system_state["last_telemetry_epoch"] = now_epoch
+
+    # Greenhouse tank is alert-only: never starts or stops the pump.
+    gh_full = data.gh_tank_level >= GH_FULL_ALERT_PCT
+    if gh_full and _last_gh_full is not True:
+        log_event("safety", "warning", "Greenhouse reservoir full",
+                  f"Greenhouse reservoir at {data.gh_tank_level:.0f}% "
+                  f"(>= {GH_FULL_ALERT_PCT:.0f}%). Pump is not affected.")
+    elif not gh_full and _last_gh_full is True:
+        log_event("safety", "info", "Greenhouse reservoir back to normal",
+                  f"Greenhouse reservoir at {data.gh_tank_level:.0f}%.")
+    _last_gh_full = gh_full
 
     new_mode = data.mode.upper()
     system_state["mode"] = new_mode
@@ -803,8 +812,7 @@ def receive_telemetry(data: TelemetryPayload):
     system_state["safety_lockout"] = lockout
     if lockout and _last_lockout is not True:
         log_event("safety", "critical", "Safety lockout activated",
-                  f"Main tank {data.main_tank_level:.0f}%, greenhouse "
-                  f"{data.gh_tank_level:.0f}%. Pump stopped.")
+                  f"Main tank {data.main_tank_level:.0f}%. Pump stopped.")
     elif not lockout and _last_lockout is True:
         log_event("safety", "success", "Safety lockout cleared",
                   "Tank conditions are safe; the pump may resume.")

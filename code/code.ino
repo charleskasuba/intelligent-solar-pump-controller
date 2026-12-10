@@ -38,7 +38,7 @@ LiquidCrystal_I2C* lcd = nullptr;
 
 // ==================== TANK & SENSOR CALIBRATION ====================
 const float MAIN_TANK_HEIGHT_CM = 38.0;
-const float GH_TANK_HEIGHT_CM   = 100.0;
+const float GH_TANK_HEIGHT_CM   = 38.0;
 
 const int SOIL_DRY_RAW = 2500;
 const int SOIL_WET_RAW = 1150;
@@ -50,16 +50,14 @@ const float BATTERY_EMPTY_V = 10.5f;   // 0%
 const float BATTERY_FULL_V  = 12.56f;  // 100% (12.34 V ~ 89%)
 
 // ==================== PUMP OPERATING CONDITIONS ====================
-const float MAIN_TANK_MIN_PCT    = 15.0; // Dry-run cutoff below 15%
-const float MAIN_TANK_RESUME_PCT = 20.0; // Resume threshold after dry-run lockout
-const float GH_TANK_MAX_PCT      = 90.0; // Overflow cutoff above 90%
-
+// Tank levels are display/alert only and never control the pump.
 const float BASE_SOIL_OFF_PCT    = 65.0; // Target moisture fallback
 
-// Pump trigger: run a 30 s burst whenever soil moisture is below this value.
-const float SOIL_TRIGGER_PCT     = 80.0;
+// Pump trigger 1: soil moisture below 65% -> 30 s burst.
+const float SOIL_TRIGGER_PCT     = 65.0;
 
-const float HIGH_TEMP_C          = 32.0;
+// Pump trigger 2: temperature above 35 C -> 10 s burst.
+const float HIGH_TEMP_C          = 35.0;
 
 const int PWM_FREQ     = 2000;
 const int PWM_RES      = 8;
@@ -68,8 +66,9 @@ const int PWM_GENTLE   = 155;
 const int PWM_FULL     = 230;
 
 // ==================== TIMED PUMP CYCLE ====================
-// When a watering condition triggers, the pump runs for 30 seconds, then rests.
-const unsigned long PUMP_RUN_MS  = 30000UL;  // 30 s pump burst
+// Soil trigger runs 30 s; high-temperature trigger runs 10 s; then rest.
+const unsigned long PUMP_RUN_MS  = 30000UL;  // 30 s burst for dry soil
+const unsigned long TEMP_RUN_MS  = 10000UL;  // 10 s burst for high temperature
 const unsigned long PUMP_REST_MS = 60000UL;  // 60 s rest before the next burst
 
 // ==================== STATE VARIABLES ====================
@@ -77,8 +76,8 @@ int currentPWM = 0;
 bool isWatering = false;
 bool autoPulseActive = false;
 unsigned long autoPulseStart = 0;
+unsigned long activePulseDuration = PUMP_RUN_MS;
 unsigned long lastPulseEnd = 0;
-bool dryRunLockout = false;
 bool showTankPage = false;
 String statusReason = "IDLE";
 
@@ -166,7 +165,8 @@ void setPumpPWM(int targetPWM) {
   }
 }
 
-void updateLCD(float tempC, float humidityPct, float soilPct, float mainTankPct, float ghTankPct) {
+void updateLCD(float tempC, float humidityPct, float soilPct, float mainTankPct,
+               float ghTankPct, float batteryVoltage) {
   if (lcd == nullptr) return;
 
   lcd->clear();
@@ -196,8 +196,10 @@ void updateLCD(float tempC, float humidityPct, float soilPct, float mainTankPct,
     lcd->print(ghTankPct >= 0.0f ? String(ghTankPct, 0) + "%" : "ERR");
 
     lcd->setCursor(0, 1);
-    lcd->print(WiFi.status() == WL_CONNECTED ? "WiFi:OK " : "WiFi:-- ");
-    lcd->print(controlMode);
+    lcd->print("B:");
+    lcd->print(batteryVoltage, 1);
+    lcd->print("V ");
+    lcd->print(WiFi.status() == WL_CONNECTED ? "WiFi:OK" : "WiFi:--");
   }
 
   showTankPage = !showTankPage;
@@ -235,8 +237,7 @@ void syncWithDashboard(float soilPct, float tempC, float humidityPct,
   doc["pump_pwm"]        = currentPWM;
   doc["mode"]            = controlMode;
   doc["safety_lockout"]  = safetyLockout;
-  doc["battery_voltage"] = batteryVoltage;
-  doc["battery_percent"] = batteryPct;
+  // Battery is simulated on the web dashboard, so it is not sent from the ESP32.
 
   String payload;
   serializeJson(doc, payload);
@@ -419,9 +420,19 @@ void setup() {
   ledcWrite(PUMP_PWM_PIN, 0);
 
   Wire.begin(21, 22);
+  Wire.setClock(100000);
   uint8_t lcdAddr = findLCDAddress();
+
   if (lcdAddr == 0) {
-    Serial.println("LCD not found on 0x20-0x27/0x38-0x3F, trying 0x27 anyway");
+    Serial.println("No LCD on SDA=21/SCL=22. Trying swapped SDA=22/SCL=21...");
+    Wire.end();
+    Wire.begin(22, 21);
+    Wire.setClock(100000);
+    lcdAddr = findLCDAddress();
+  }
+
+  if (lcdAddr == 0) {
+    Serial.println("LCD not found; trying 0x27 anyway");
     lcdAddr = 0x27;
   }
   lcd = new LiquidCrystal_I2C(lcdAddr, 16, 2);
@@ -494,41 +505,11 @@ void loop() {
   float batteryVoltage = readBatteryVoltage();
   int batteryPct = batteryPercentFromVoltage(batteryVoltage);
 
+  // Tank levels are for display / dashboard alerts only.
+  // The pump is decided ONLY by temperature and soil moisture.
   bool safetyLockout = false;
 
-  // 1. Highest-Priority Hardware Safety Interlocks
-  if (mainTankPct < 0.0f || ghTankPct < 0.0f) {
-    safetyLockout = true;
-    isWatering = false;
-    setPumpPWM(0);
-    statusReason = "SENS ERR";
-  } else {
-    if (mainTankPct < MAIN_TANK_MIN_PCT) {
-      dryRunLockout = true;
-    } else if (mainTankPct >= MAIN_TANK_RESUME_PCT) {
-      dryRunLockout = false;
-    }
-
-    if (dryRunLockout) {
-      safetyLockout = true;
-      isWatering = false;
-      setPumpPWM(0);
-      statusReason = "LOW TANK";
-    } else if (ghTankPct >= GH_TANK_MAX_PCT) {
-      safetyLockout = true;
-      isWatering = false;
-      setPumpPWM(0);
-      statusReason = "GH FULL";
-    }
-  }
-
-  // Cancel any running pulse if a safety interlock engages
-  if (safetyLockout && autoPulseActive) {
-    autoPulseActive = false;
-    lastPulseEnd = millis();
-  }
-
-  // 2. Normal Operation (When Safe)
+  // 2. Normal Operation
   if (!safetyLockout) {
     if (controlMode == "MANUAL") {
       // Dashboard Manual Override (runs until changed)
@@ -536,23 +517,25 @@ void loop() {
       setPumpPWM(manualPWM);
       statusReason = (manualPWM > 0) ? "MAN ON" : "MAN OFF";
     } else {
-      // AUTO Mode: local sensor control only (temperature, moisture, tank levels)
-      // Soil moisture drives the pump; tank levels act only as safety limits.
-      bool conditionTriggered = soilPct < SOIL_TRIGGER_PCT;  // moisture below 80%
+      // AUTO: soil below 65% -> 30 s burst; temperature above 35 C -> 10 s burst.
+      // The greenhouse tank is alert-only and never affects the pump.
+      bool soilDry = soilPct < SOIL_TRIGGER_PCT;
+      bool hot = !isnan(tempC) && tempC > HIGH_TEMP_C;
+      bool conditionTriggered = soilDry || hot;
 
       unsigned long now = millis();
 
       if (autoPulseActive) {
-        // Stop after the 30 second burst
-        if (now - autoPulseStart >= PUMP_RUN_MS) {
+        if (now - autoPulseStart >= activePulseDuration) {
           autoPulseActive = false;
           lastPulseEnd = now;
         }
       } else if (conditionTriggered &&
                  (lastPulseEnd == 0 || now - lastPulseEnd >= PUMP_REST_MS)) {
-        // Soil is dry and the rest period elapsed: start a new 30 s burst
         autoPulseActive = true;
         autoPulseStart = now;
+        // Soil dryness uses 30 s; a heat-only trigger uses 10 s.
+        activePulseDuration = soilDry ? PUMP_RUN_MS : TEMP_RUN_MS;
       }
 
       isWatering = autoPulseActive;
@@ -561,18 +544,16 @@ void loop() {
         int desiredPWM = PWM_GENTLE;
         float deficit = SOIL_TRIGGER_PCT - soilPct;
 
-        if (tempC >= HIGH_TEMP_C || deficit > 15.0f) {
-          // Hot conditions or a large moisture deficit -> full flow
+        if (hot || deficit > 15.0f) {
           desiredPWM = PWM_FULL;
         }
 
-        // Low main tank -> ration water
-        if (mainTankPct < 35.0f) {
-          desiredPWM = PWM_GENTLE;
-        }
-
         setPumpPWM(desiredPWM);
-        statusReason = (desiredPWM >= 200) ? "PUMP HI" : "PUMP LO";
+        if (hot && !soilDry) {
+          statusReason = "TEMP RUN";
+        } else {
+          statusReason = (desiredPWM >= 200) ? "PUMP HI" : "PUMP LO";
+        }
       } else {
         setPumpPWM(0);
         statusReason = conditionTriggered ? "WAIT" : "SOIL OK";
@@ -587,6 +568,6 @@ void loop() {
                       safetyLockout, batteryVoltage, batteryPct);
   }
 
-  updateLCD(tempC, humidityPct, soilPct, mainTankPct, ghTankPct);
+  updateLCD(tempC, humidityPct, soilPct, mainTankPct, ghTankPct, batteryVoltage);
   delay(2000);
 }

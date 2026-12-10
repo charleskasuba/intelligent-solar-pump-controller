@@ -55,7 +55,7 @@
           </div>
           <p class="tank-title">Main Source Tank</p>
           <p id="mainTankVal" class="tank-pct">--%</p>
-          <span class="sub">Dry-run cutoff &lt; 15%</span>
+          <span class="sub">Display only (no pump control)</span>
         </div>
 
         <div class="tank-unit">
@@ -64,7 +64,7 @@
           </div>
           <p class="tank-title">Greenhouse Reservoir</p>
           <p id="ghTankVal" class="tank-pct">--%</p>
-          <span class="sub">Overflow cutoff &gt; 90%</span>
+          <span class="sub">Full alert &gt; 90% (pump unaffected)</span>
         </div>
       </div>
     </section>
@@ -140,7 +140,7 @@
           </div>
         </div>
       </div>
-      <p class="sub">12 V battery bank, read by the ESP32 on GPIO 35 through a resistor divider.</p>
+      <p class="sub">Simulated, fixed 12 V battery value shown on the dashboard (not read from the ESP32).</p>
     </section>
 
     <!-- Weather Conditions -->
