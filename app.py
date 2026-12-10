@@ -100,7 +100,8 @@ system_state = {
     "main_tank_level": None,
     "gh_tank_level": None,
     "pump_pwm": None,
-    "mode": "AUTO",            # "AUTO" or "MANUAL"
+    "mode": "AUTO",            # Control mode set by the dashboard
+    "device_mode": None,       # Mode last reported by the ESP32
     "manual_pwm": 0,
     "recommended_pwm": None,
     "safety_lockout": None,
@@ -801,12 +802,14 @@ def receive_telemetry(data: TelemetryPayload):
                   f"Greenhouse reservoir at {data.gh_tank_level:.0f}%.")
     _last_gh_full = gh_full
 
-    new_mode = data.mode.upper()
-    system_state["mode"] = new_mode
-    if _last_mode is not None and new_mode != _last_mode:
-        log_event("mode", "info", f"Mode changed to {new_mode}",
-                  "Controller reported a new control mode.")
-    _last_mode = new_mode
+    # The dashboard controls the mode. Never let telemetry overwrite it, or the
+    # ESP32 (still reporting AUTO) would cancel a MANUAL override every cycle.
+    device_mode = data.mode.upper()
+    system_state["device_mode"] = device_mode
+    if _last_mode is not None and device_mode != _last_mode:
+        log_event("mode", "info", f"Controller reports {device_mode}",
+                  "Device mode changed.")
+    _last_mode = device_mode
 
     lockout = data.safety_lockout
     system_state["safety_lockout"] = lockout
