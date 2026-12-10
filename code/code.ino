@@ -6,6 +6,7 @@
 #include <LiquidCrystal_I2C.h>
 #include <DHT.h>
 #include <WebServer.h>
+#include <BluetoothSerial.h>
 
 // ==================== WIFI & BACKEND CONFIGURATION ====================
 // Everything is configured in this single file. No secrets.h needed.
@@ -18,9 +19,14 @@ const char* AP_SSID = "SolarPump";
 const char* AP_PASS = "pump12345";   // must be at least 8 characters
 
 // ==================== TRANSPORT MODE ====================
-// true  = USB serial bridge (PC forwards serial data to Render; ESP32 Wi-Fi not used)
+// true  = USB / Bluetooth serial bridge (PC forwards data to Render; ESP32 Wi-Fi not used)
 // false = ESP32 connects to Wi-Fi / SoftAP directly
 const bool USE_SERIAL_BRIDGE = true;
+
+// Bluetooth Classic SPP name (pair with this from the PC).
+// NOTE: Bluetooth Classic is supported on the classic ESP32 (WROOM/WROVER),
+// not on ESP32-S3/C3 (those only support BLE).
+const char* BT_NAME = "SolarPump-BT";
 
 // Render backend endpoint (HTTPS). Update the host if your Render URL differs.
 const char* SERVER_URL = "https://intelligent-solar-pump-controller.onrender.com/api/telemetry";
@@ -113,6 +119,7 @@ bool wifiConnecting = false;
 DHT dht(DHTPIN, DHTTYPE);
 WiFiClientSecure secureClient;
 WebServer server(80);
+BluetoothSerial SerialBT;
 
 // Latest readings shared with the local SoftAP web page
 float gSoil = 0.0f;
@@ -300,7 +307,10 @@ const char* wifiStatusText(wl_status_t status) {
   }
 }
 
-// ==================== USB SERIAL BRIDGE ====================
+// ==================== USB / BLUETOOTH SERIAL BRIDGE ====================
+String usbCommandLine = "";
+String btCommandLine = "";
+
 void sendSerialTelemetry(float soilPct, float tempC, float humidityPct,
                          float mainTankPct, float ghTankPct, bool safetyLockout,
                          float batteryVoltage, int batteryPct) {
@@ -316,45 +326,57 @@ void sendSerialTelemetry(float soilPct, float tempC, float humidityPct,
   doc["battery_voltage"] = batteryVoltage;
   doc["battery_percent"] = batteryPct;
 
-  Serial.print("TEL:");
-  serializeJson(doc, Serial);
-  Serial.println();
+  String json;
+  serializeJson(doc, json);
+  String line = "TEL:" + json;
+
+  Serial.println(line);
+  if (SerialBT.hasClient()) {
+    SerialBT.println(line);
+  }
 }
 
-void readSerialCommands() {
-  static String line = "";
+void handleCommandLine(String line) {
+  line.trim();
+  if (!line.startsWith("CMD:")) return;
 
-  while (Serial.available()) {
-    char c = (char)Serial.read();
+  StaticJsonDocument<512> doc;
+  if (deserializeJson(doc, line.substring(4))) return;
+
+  if (doc.containsKey("mode")) {
+    String m = doc["mode"].as<String>();
+    m.toUpperCase();
+    if (m == "AUTO" || m == "MANUAL") controlMode = m;
+  }
+  if (doc.containsKey("manual_pwm")) {
+    manualPWM = constrain(doc["manual_pwm"].as<int>(), 0, 255);
+  }
+  if (doc.containsKey("recommended_pwm")) {
+    rlRecommendedPWM = doc["recommended_pwm"] | rlRecommendedPWM;
+  }
+  if (doc.containsKey("target_moisture")) {
+    rlTargetMoisture = doc["target_moisture"] | rlTargetMoisture;
+  }
+  backendSynced = true;
+}
+
+void readCommandsFrom(Stream &stream, String &line) {
+  while (stream.available()) {
+    char c = (char)stream.read();
 
     if (c == '\n') {
-      line.trim();
-      if (line.startsWith("CMD:")) {
-        StaticJsonDocument<512> doc;
-        if (!deserializeJson(doc, line.substring(4))) {
-          if (doc.containsKey("mode")) {
-            String m = doc["mode"].as<String>();
-            m.toUpperCase();
-            if (m == "AUTO" || m == "MANUAL") controlMode = m;
-          }
-          if (doc.containsKey("manual_pwm")) {
-            manualPWM = constrain(doc["manual_pwm"].as<int>(), 0, 255);
-          }
-          if (doc.containsKey("recommended_pwm")) {
-            rlRecommendedPWM = doc["recommended_pwm"] | rlRecommendedPWM;
-          }
-          if (doc.containsKey("target_moisture")) {
-            rlTargetMoisture = doc["target_moisture"] | rlTargetMoisture;
-          }
-          backendSynced = true;
-        }
-      }
+      handleCommandLine(line);
       line = "";
     } else if (c != '\r') {
       line += c;
       if (line.length() > 600) line = "";
     }
   }
+}
+
+void readSerialCommands() {
+  readCommandsFrom(Serial, usbCommandLine);
+  readCommandsFrom(SerialBT, btCommandLine);
 }
 
 void startWiFiAttempt() {
@@ -574,11 +596,17 @@ void setup() {
   lcd->setCursor(0, 0);
 
   if (USE_SERIAL_BRIDGE) {
-    Serial.println("SERIAL BRIDGE MODE: Wi-Fi disabled, using USB serial.");
-    Serial.println("Send TEL: lines to the PC bridge; it will POST to Render.");
-    lcd->print("USB Bridge Mode");
+    Serial.println("BRIDGE MODE: Wi-Fi disabled, using USB + Bluetooth serial.");
+
+    // Bluetooth Classic SPP: pair the PC with BT_NAME and use its COM port.
+    SerialBT.begin(BT_NAME);
+    Serial.print("Bluetooth started: ");
+    Serial.println(BT_NAME);
+    Serial.println("Pair 'SolarPump-BT' on the PC, then run the bridge on its COM port.");
+
+    lcd->print("BT Bridge Mode");
     lcd->setCursor(0, 1);
-    lcd->print("115200 baud");
+    lcd->print(BT_NAME);
     delay(1000);
     return;  // skip all Wi-Fi setup
   }

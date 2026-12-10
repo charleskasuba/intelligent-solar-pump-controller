@@ -72,7 +72,7 @@ def has_readable_data(ser: serial.Serial, seconds: float = 4.5) -> bool:
     return False
 
 
-def probe_port(port: str, bauds, modes) -> serial.Serial:
+def probe_port(port: str, bauds, modes, seconds: float = 4.5) -> serial.Serial:
     for baud in bauds:
         for mode in modes:
             try:
@@ -81,7 +81,7 @@ def probe_port(port: str, bauds, modes) -> serial.Serial:
                 print(f"  [!] {port} @ {baud} ({mode}): {exc}")
                 return None
 
-            if has_readable_data(ser):
+            if has_readable_data(ser, seconds):
                 print(f"  [OK] {port} @ {baud} baud, DTR/RTS={mode}")
                 return ser
 
@@ -99,13 +99,20 @@ def connect(preferred_port: str) -> serial.Serial:
     for p in comports:
         print(f"  {p.device}: {p.description}")
 
+    descriptions = {p.device: (p.description or "") for p in comports}
     ports = [p.device for p in comports]
     if preferred_port:
         ports = [preferred_port] + [p for p in ports if p != preferred_port]
 
     for port in ports:
-        print(f"[..] probing {port} ...")
-        ser = probe_port(port, BAUD_CANDIDATES, DTR_MODES)
+        desc = descriptions.get(port, "")
+        is_bt = "bluetooth" in desc.lower()
+        bauds = [115200] if is_bt else BAUD_CANDIDATES
+        modes = ["none"] if is_bt else DTR_MODES
+        seconds = 9.0 if is_bt else 4.5
+
+        print(f"[..] probing {port} ({desc or 'unknown'}) ...")
+        ser = probe_port(port, bauds, modes, seconds)
         if ser is not None:
             return ser
 

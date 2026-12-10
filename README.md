@@ -192,21 +192,29 @@ SoftAP IP: 192.168.4.1
 
 If the AP does not appear: confirm the latest `code.ino` was actually uploaded (no compile errors), make sure the board is powered from a strong 5 V supply (Wi-Fi draws a current spike), and toggle your phone’s Wi-Fi off/on. If Serial never prints the boot banner, the sketch did not upload.
 
-### USB serial bridge (no ESP32 Wi-Fi at all)
+### USB / Bluetooth serial bridge (no ESP32 Wi-Fi at all)
 
 If the ESP32 Wi-Fi/SoftAP cannot be used, keep `USE_SERIAL_BRIDGE = true` at the top of `code/code.ino`. The ESP32 then skips all Wi-Fi/SoftAP code and instead:
 
-- prints `TEL:{...}` JSON over USB Serial every 3 seconds, and
-- reads `CMD:{...}` lines from the PC and applies `mode` / `manual_pwm`.
+- prints `TEL:{...}` JSON every 3 seconds over **USB Serial and Bluetooth Classic (SPP)**,
+- reads `CMD:{...}` lines from either transport and applies `mode` / `manual_pwm`.
 
-Run the bridge on the PC (close the Arduino Serial Monitor first, it locks the port):
+**Bluetooth (recommended if USB is unreliable):**
+
+1. Power the ESP32 and pair **`SolarPump-BT`** from your PC’s Bluetooth settings.
+2. Windows creates a “Standard Serial over Bluetooth link” COM port (Device Manager → Ports). Use the **outgoing** one.
+3. Run the bridge:
 
 ```bash
 pip install -r bridge/requirements.txt
-python bridge/serial_bridge.py --port COM5 --url https://your-app.onrender.com
+python bridge/serial_bridge.py --url https://your-app.onrender.com
 ```
 
-Find the port in Device Manager (e.g. `COM5`). The bridge POSTs each `TEL:` to `/api/telemetry`, then writes the returned command back to the ESP32 as `CMD:`. The Render dashboard (including its controls) works normally because the PC is now the ESP32's network link.
+The script auto-detects the Bluetooth COM port; or pin it with `--port COMx`.
+
+Bluetooth Classic is available on the classic ESP32 (WROOM/WROVER). ESP32-S3/C3 only support BLE, so use USB for those boards.
+
+**USB:** run the same command; it auto-detects the USB COM port. The bridge POSTs each `TEL:` to `/api/telemetry`, then writes the returned command back to the ESP32 as `CMD:`. The Render dashboard (including its controls) works normally because the PC is now the ESP32’s network link.
 
 Set `USE_SERIAL_BRIDGE = false` to go back to direct ESP32 Wi-Fi/SoftAP.
 
