@@ -269,6 +269,22 @@ void syncWithDashboard(float soilPct, float tempC, float humidityPct,
       if (WiFi.hostByName("intelligent-solar-pump-controller.onrender.com", renderIp)) {
         Serial.print("  Render DNS resolved: ");
         Serial.println(renderIp);
+
+        WiFiClient tcp;
+        if (tcp.connect(renderIp, 443)) {
+          Serial.println("  TCP Render:443 OK (network allows it)");
+          tcp.stop();
+        } else {
+          Serial.println("  TCP Render:443 FAILED");
+        }
+
+        WiFiClient tcp2;
+        if (tcp2.connect(IPAddress(1, 1, 1, 1), 443)) {
+          Serial.println("  TCP 1.1.1.1:443 OK");
+          tcp2.stop();
+        } else {
+          Serial.println("  TCP 1.1.1.1:443 FAILED -> hotspot has no internet / captive portal");
+        }
       } else {
         Serial.println("  Render DNS lookup FAILED -> the hotspot has no internet?");
       }
