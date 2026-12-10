@@ -9,8 +9,11 @@ This script reads those lines from the Arduino/USB port, POSTs them to the
 online FastAPI backend, and writes the command response back to the ESP32:
     CMD:{"mode":"AUTO","manual_pwm":0,"recommended_pwm":165,"target_moisture":59.0}
 
-Usage:
+Usage (auto-detects port/baud/DTR):
     pip install -r bridge/requirements.txt
+    python bridge/serial_bridge.py --url https://your-app.onrender.com
+
+Or pin the port:
     python bridge/serial_bridge.py --port COM13 --url https://your-app.onrender.com
 
 Close the Arduino Serial Monitor before running (it locks the port).
@@ -25,27 +28,15 @@ import requests
 import serial
 from serial.tools import list_ports
 
-DTR_MODES = ["none", "low", "high"]
+BAUD_CANDIDATES = [115200, 9600, 57600]
+DTR_MODES = ["none", "low"]
 
 
-def pick_port() -> str:
-    ports = list(list_ports.comports())
-    if not ports:
-        sys.exit("No serial ports found. Connect the ESP32 with a USB cable.")
-
-    print("Available serial ports:")
-    for p in ports:
-        print(f"  {p.device}  {p.description}")
-    print(f"Using {ports[0].device} (override with --port)")
-    return ports[0].device
+def all_ports() -> list:
+    return list(list_ports.comports())
 
 
 def open_serial(port: str, baud: int, dtr_rts: str) -> serial.Serial:
-    """Open the port and set DTR/RTS so the ESP32 is not held in reset.
-
-    Boards wire DTR/RTS to EN/GPIO0 differently. If those lines stay
-    asserted the sketch never runs and the PC reads garbage.
-    """
     ser = serial.Serial()
     ser.port = port
     ser.baudrate = baud
@@ -64,12 +55,12 @@ def open_serial(port: str, baud: int, dtr_rts: str) -> serial.Serial:
     except serial.SerialException:
         pass
 
-    time.sleep(2.0)
+    time.sleep(1.5)
     ser.reset_input_buffer()
     return ser
 
 
-def has_readable_data(ser: serial.Serial, seconds: float = 4.0) -> bool:
+def has_readable_data(ser: serial.Serial, seconds: float = 4.5) -> bool:
     end = time.time() + seconds
     while time.time() < end:
         raw = ser.readline()
@@ -81,56 +72,80 @@ def has_readable_data(ser: serial.Serial, seconds: float = 4.0) -> bool:
     return False
 
 
-def connect(port: str, baud: int, mode: str) -> serial.Serial:
-    if mode != "auto":
-        return open_serial(port, baud, mode)
+def probe_port(port: str, bauds, modes) -> serial.Serial:
+    for baud in bauds:
+        for mode in modes:
+            try:
+                ser = open_serial(port, baud, mode)
+            except serial.SerialException as exc:
+                print(f"  [!] {port} @ {baud} ({mode}): {exc}")
+                return None
 
-    for candidate in DTR_MODES:
-        print(f"[..] probing DTR/RTS={candidate} ...")
-        ser = open_serial(port, baud, candidate)
+            if has_readable_data(ser):
+                print(f"  [OK] {port} @ {baud} baud, DTR/RTS={mode}")
+                return ser
+
+            ser.close()
+
+    return None
+
+
+def connect(preferred_port: str) -> serial.Serial:
+    comports = all_ports()
+    if not comports:
+        sys.exit("No serial ports found. Connect the ESP32 with a USB cable.")
+
+    print("Ports found:")
+    for p in comports:
+        print(f"  {p.device}: {p.description}")
+
+    ports = [p.device for p in comports]
+    if preferred_port:
+        ports = [preferred_port] + [p for p in ports if p != preferred_port]
+
+    for port in ports:
+        print(f"[..] probing {port} ...")
+        ser = probe_port(port, BAUD_CANDIDATES, DTR_MODES)
+        if ser is not None:
+            return ser
+
+    # last resort: try the high DTR/RTS state on each port at 115200
+    for port in ports:
+        try:
+            ser = open_serial(port, 115200, "high")
+        except serial.SerialException:
+            continue
         if has_readable_data(ser):
-            print(f"[OK] board responds with DTR/RTS={candidate}")
+            print(f"  [OK] {port} @ 115200 baud, DTR/RTS=high")
             return ser
         ser.close()
 
-    print("[WARN] No readable data for any DTR/RTS mode; using low.")
-    return open_serial(port, baud, "low")
+    sys.exit(
+        "Could not find readable ESP32 data on any port/baud.\n"
+        "Check that the USB cable is data-capable, close the Arduino IDE, "
+        "and confirm code.ino is running in USB Bridge Mode."
+    )
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="ESP32 serial -> Render bridge")
-    parser.add_argument("--port", help="Serial port, e.g. COM13 or /dev/ttyUSB0")
-    parser.add_argument("--baud", type=int, default=115200)
-    parser.add_argument(
-        "--dtr-rts",
-        choices=["auto", "low", "high", "none"],
-        default="auto",
-        help="DTR/RTS state after opening (auto tries all)",
-    )
-    parser.add_argument(
-        "--url",
-        default="https://intelligent-solar-pump-controller.onrender.com",
-        help="Backend base URL (no trailing slash)",
-    )
+    parser.add_argument("--port", help="Preferred serial port (auto-detects if omitted)")
+    parser.add_argument("--url", default="https://intelligent-solar-pump-controller.onrender.com")
     parser.add_argument("--timeout", type=float, default=30.0)
     args = parser.parse_args()
 
-    port = args.port or pick_port()
     telemetry_url = args.url.rstrip("/") + "/api/telemetry"
-
-    print(f"Serial : {port} @ {args.baud}  (DTR/RTS: {args.dtr_rts})")
     print(f"Backend: {telemetry_url}")
     print("Close the Arduino Serial Monitor before running this script.\n")
 
     while True:
         try:
-            ser = connect(port, args.baud, args.dtr_rts)
-        except serial.SerialException as exc:
-            print(f"[SERIAL] {exc}. Reconnecting in 3 s...")
-            time.sleep(3)
-            continue
+            ser = connect(args.port)
         except KeyboardInterrupt:
             print("\nStopped.")
+            return
+        except SystemExit as exc:
+            print(exc)
             return
 
         try:
@@ -141,10 +156,7 @@ def main() -> None:
                 raw = ser.readline()
                 if not raw:
                     if last_tel and time.time() - last_tel > 10:
-                        print(
-                            "[WARN] No TEL: lines for 10 s. Check that code.ino "
-                            "is running (USB Bridge Mode) and the baud rate."
-                        )
+                        print("[WARN] No TEL: lines for 10 s. Check code.ino / baud rate.")
                         last_tel = time.time()
                     continue
 
