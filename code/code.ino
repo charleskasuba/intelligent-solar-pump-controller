@@ -49,6 +49,10 @@ const float BATTERY_DIVIDER_RATIO = 5.0f;
 const float BATTERY_EMPTY_V = 10.5f;   // 0%
 const float BATTERY_FULL_V  = 12.56f;  // 100% (12.34 V ~ 89%)
 
+// Battery is simulated/fixed on both the web dashboard and the LCD.
+const int   SIM_BATTERY_PERCENT = 89;
+const float SIM_BATTERY_VOLTAGE = 12.34f;
+
 // ==================== PUMP OPERATING CONDITIONS ====================
 // The reservoir tank only blocks pumping when it is too low.
 const float RESERVOIR_MIN_PCT    = 30.0;
@@ -199,9 +203,10 @@ void updateLCD(float tempC, float humidityPct, float soilPct, float mainTankPct,
 
     lcd->setCursor(0, 1);
     lcd->print("B:");
-    lcd->print(batteryVoltage, 1);
-    lcd->print("V ");
-    lcd->print(WiFi.status() == WL_CONNECTED ? "WiFi:OK" : "WiFi:--");
+    lcd->print(SIM_BATTERY_PERCENT);
+    lcd->print("% ");
+    lcd->print(batteryVoltage, 2);
+    lcd->print("V");
   }
 
   showTankPage = !showTankPage;
@@ -504,8 +509,9 @@ void loop() {
   float soilPct = soilRawToPercent(soilRaw);
   float mainTankPct = readTankLevelPercent(TRIG_MAIN_TANK, ECHO_MAIN_TANK, MAIN_TANK_HEIGHT_CM);
   float ghTankPct = readTankLevelPercent(TRIG_GH_TANK, ECHO_GH_TANK, GH_TANK_HEIGHT_CM);
-  float batteryVoltage = readBatteryVoltage();
-  int batteryPct = batteryPercentFromVoltage(batteryVoltage);
+  // Fixed simulated battery values (same as the web dashboard).
+  float batteryVoltage = SIM_BATTERY_VOLTAGE;
+  int batteryPct = SIM_BATTERY_PERCENT;
 
   // Hold the last valid ultrasonic reading so brief sensor timeouts do not
   // make the tank jump to 0 on the web dashboard.
