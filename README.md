@@ -169,54 +169,9 @@ It then rests 60 s (`PUMP_REST_MS`) before another burst if the soil is still be
 
 If your SSID is not listed, move closer or enable the 2.4 GHz band (on iPhone turn on "Maximize Compatibility"; on Android set the hotspot band to 2.4 GHz). The reconnect logic waits for an attempt to finish before retrying, avoiding the `sta is connecting, cannot set config` error.
 
-### SoftAP local control (works without Wi-Fi)
+### Online Wi-Fi only
 
-The ESP32 runs in **AP+STA** mode and always broadcasts its own access point:
-
-- SSID: **SolarPump**
-- Password: **pump12345**
-- Local dashboard: **http://192.168.4.1**
-
-Connect your phone to `SolarPump` and open `192.168.4.1` to see live readings and switch AUTO/MANUAL or set pump speed. Change `AP_SSID` / `AP_PASS` in `code/code.ino` if you want different credentials.
-
-> SoftAP has no internet by itself, so the **Render dashboard only updates when the ESP32 also connects to a 2.4 GHz Wi-Fi network** (STA). The local page keeps working regardless.
-
-The AP name is exactly **`SolarPump`** (no space, capital S and P). At boot the Serial Monitor should print:
-
-```
-=== Solar Pump Controller booting ===
-SoftAP: started
-SoftAP SSID: SolarPump
-SoftAP IP: 192.168.4.1
-```
-
-If the AP does not appear: confirm the latest `code.ino` was actually uploaded (no compile errors), make sure the board is powered from a strong 5 V supply (Wi-Fi draws a current spike), and toggle your phone’s Wi-Fi off/on. If Serial never prints the boot banner, the sketch did not upload.
-
-### USB / Bluetooth serial bridge (no ESP32 Wi-Fi at all)
-
-If the ESP32 Wi-Fi/SoftAP cannot be used, keep `USE_SERIAL_BRIDGE = true` at the top of `code/code.ino`. The ESP32 then skips all Wi-Fi/SoftAP code and instead:
-
-- prints `TEL:{...}` JSON every 3 seconds over **USB Serial and Bluetooth Classic (SPP)**,
-- reads `CMD:{...}` lines from either transport and applies `mode` / `manual_pwm`.
-
-**Bluetooth (recommended if USB is unreliable):**
-
-1. Power the ESP32 and pair **`SolarPump-BT`** from your PC’s Bluetooth settings.
-2. Windows creates a “Standard Serial over Bluetooth link” COM port (Device Manager → Ports). Use the **outgoing** one.
-3. Run the bridge:
-
-```bash
-pip install -r bridge/requirements.txt
-python bridge/serial_bridge.py --url https://your-app.onrender.com
-```
-
-The script auto-detects the Bluetooth COM port; or pin it with `--port COMx`.
-
-Bluetooth Classic is available on the classic ESP32 (WROOM/WROVER). ESP32-S3/C3 only support BLE, so use USB for those boards.
-
-**USB:** run the same command; it auto-detects the USB COM port. The bridge POSTs each `TEL:` to `/api/telemetry`, then writes the returned command back to the ESP32 as `CMD:`. The Render dashboard (including its controls) works normally because the PC is now the ESP32’s network link.
-
-Set `USE_SERIAL_BRIDGE = false` to go back to direct ESP32 Wi-Fi/SoftAP.
+The firmware uses **station (STA) mode only** and posts telemetry directly to the Render backend over HTTPS. There is no SoftAP, Bluetooth, or PC serial bridge. If Wi-Fi cannot connect, the firmware keeps retrying and the pump continues using the local sensor logic.
 
 **LCD:** the 16x2 I2C address is auto-detected (PCF8574 `0x20-0x27`, PCF8574A `0x38-0x3F`) and the scan is printed to the Serial monitor. If the screen is blank, check the contrast potentiometer, the 5 V/GND wiring and the SDA=21 / SCL=22 connections.
 

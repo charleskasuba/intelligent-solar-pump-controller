@@ -5,28 +5,11 @@
 #include <Wire.h>
 #include <LiquidCrystal_I2C.h>
 #include <DHT.h>
-#include <WebServer.h>
-#include <BluetoothSerial.h>
 
-// ==================== WIFI & BACKEND CONFIGURATION ====================
-// Everything is configured in this single file. No secrets.h needed.
-// Replace the two placeholder lines with your own Wi-Fi details before flashing.
+// ==================== WI-FI & BACKEND CONFIGURATION ====================
+// Everything is configured in this single file.
 const char* WIFI_SSID = "Pixel_2587";
 const char* WIFI_PASS = "password";
-
-// SoftAP fallback: connect your phone to this network and open http://192.168.4.1
-const char* AP_SSID = "SolarPump";
-const char* AP_PASS = "pump12345";   // must be at least 8 characters
-
-// ==================== TRANSPORT MODE ====================
-// true  = USB / Bluetooth serial bridge (PC forwards data to Render; ESP32 Wi-Fi not used)
-// false = ESP32 connects to Wi-Fi / SoftAP directly
-const bool USE_SERIAL_BRIDGE = true;
-
-// Bluetooth Classic SPP name (pair with this from the PC).
-// NOTE: Bluetooth Classic is supported on the classic ESP32 (WROOM/WROVER),
-// not on ESP32-S3/C3 (those only support BLE).
-const char* BT_NAME = "SolarPump-BT";
 
 // Render backend endpoint (HTTPS). Update the host if your Render URL differs.
 const char* SERVER_URL = "https://intelligent-solar-pump-controller.onrender.com/api/telemetry";
@@ -50,7 +33,7 @@ const char* SERVER_URL = "https://intelligent-solar-pump-controller.onrender.com
 // 12V battery monitor through a resistor divider (ADC1 input-only pin)
 #define BATTERY_PIN 35
 
-// I2C 16x2 LCD (SDA = GPIO 21, SCL = GPIO 22). Address is auto-detected (0x27 or 0x3F).
+// I2C 16x2 LCD (SDA = GPIO 21, SCL = GPIO 22). Address is auto-detected.
 LiquidCrystal_I2C* lcd = nullptr;
 
 // ==================== TANK & SENSOR CALIBRATION ====================
@@ -71,15 +54,12 @@ const float MAIN_TANK_MIN_PCT    = 15.0; // Dry-run cutoff below 15%
 const float MAIN_TANK_RESUME_PCT = 20.0; // Resume threshold after dry-run lockout
 const float GH_TANK_MAX_PCT      = 90.0; // Overflow cutoff above 90%
 
-const float BASE_SOIL_ON_PCT     = 50.0; // Legacy reference
 const float BASE_SOIL_OFF_PCT    = 65.0; // Target moisture fallback
 
 // Pump trigger: run a 30 s burst whenever soil moisture is below this value.
 const float SOIL_TRIGGER_PCT     = 80.0;
 
 const float HIGH_TEMP_C          = 32.0;
-const float LOW_HUMIDITY_PCT     = 45.0;
-const float HEAT_BOOST_PCT       = 5.0;
 
 const int PWM_FREQ     = 2000;
 const int PWM_RES      = 8;
@@ -112,25 +92,12 @@ bool backendSynced = false;
 unsigned long lastSyncTime = 0;
 const unsigned long SYNC_INTERVAL_MS = 3000; // Send telemetry every 3 seconds
 
-// Wi-Fi connection state (avoids calling WiFi.begin while a connection is in progress)
+// Wi-Fi connection state (avoids calling WiFi.begin while connecting)
 unsigned long wifiAttemptStart = 0;
 bool wifiConnecting = false;
 
 DHT dht(DHTPIN, DHTTYPE);
 WiFiClientSecure secureClient;
-WebServer server(80);
-BluetoothSerial SerialBT;
-
-// Latest readings shared with the local SoftAP web page
-float gSoil = 0.0f;
-float gTemp = 0.0f;
-float gHum = 0.0f;
-float gMainTank = 0.0f;
-float gGhTank = 0.0f;
-float gBatteryVoltage = 0.0f;
-int gBatteryPercent = 0;
-bool gLockout = false;
-String gStatus = "IDLE";
 
 // ==================== SENSOR FUNCTIONS ====================
 
@@ -294,6 +261,8 @@ void syncWithDashboard(float soilPct, float tempC, float humidityPct,
   http.end();
 }
 
+// ==================== WI-FI CONNECTION ====================
+
 const char* wifiStatusText(wl_status_t status) {
   switch (status) {
     case WL_IDLE_STATUS:     return "IDLE / connecting";
@@ -307,85 +276,10 @@ const char* wifiStatusText(wl_status_t status) {
   }
 }
 
-// ==================== USB / BLUETOOTH SERIAL BRIDGE ====================
-String usbCommandLine = "";
-String btCommandLine = "";
-
-void sendSerialTelemetry(float soilPct, float tempC, float humidityPct,
-                         float mainTankPct, float ghTankPct, bool safetyLockout,
-                         float batteryVoltage, int batteryPct) {
-  StaticJsonDocument<512> doc;
-  doc["soil_moisture"] = soilPct;
-  doc["temperature"] = isnan(tempC) ? 0.0 : tempC;
-  doc["humidity"] = isnan(humidityPct) ? 0.0 : humidityPct;
-  doc["main_tank_level"] = mainTankPct < 0.0f ? 0.0 : mainTankPct;
-  doc["gh_tank_level"] = ghTankPct < 0.0f ? 0.0 : ghTankPct;
-  doc["pump_pwm"] = currentPWM;
-  doc["mode"] = controlMode;
-  doc["safety_lockout"] = safetyLockout;
-  doc["battery_voltage"] = batteryVoltage;
-  doc["battery_percent"] = batteryPct;
-
-  String json;
-  serializeJson(doc, json);
-  String line = "TEL:" + json;
-
-  Serial.println(line);
-  if (SerialBT.hasClient()) {
-    SerialBT.println(line);
-  }
-}
-
-void handleCommandLine(String line) {
-  line.trim();
-  if (!line.startsWith("CMD:")) return;
-
-  StaticJsonDocument<512> doc;
-  if (deserializeJson(doc, line.substring(4))) return;
-
-  if (doc.containsKey("mode")) {
-    String m = doc["mode"].as<String>();
-    m.toUpperCase();
-    if (m == "AUTO" || m == "MANUAL") controlMode = m;
-  }
-  if (doc.containsKey("manual_pwm")) {
-    manualPWM = constrain(doc["manual_pwm"].as<int>(), 0, 255);
-  }
-  if (doc.containsKey("recommended_pwm")) {
-    rlRecommendedPWM = doc["recommended_pwm"] | rlRecommendedPWM;
-  }
-  if (doc.containsKey("target_moisture")) {
-    rlTargetMoisture = doc["target_moisture"] | rlTargetMoisture;
-  }
-  backendSynced = true;
-}
-
-void readCommandsFrom(Stream &stream, String &line) {
-  while (stream.available()) {
-    char c = (char)stream.read();
-
-    if (c == '\n') {
-      handleCommandLine(line);
-      line = "";
-    } else if (c != '\r') {
-      line += c;
-      if (line.length() > 600) line = "";
-    }
-  }
-}
-
-void readSerialCommands() {
-  readCommandsFrom(Serial, usbCommandLine);
-  readCommandsFrom(SerialBT, btCommandLine);
-}
-
 void startWiFiAttempt() {
   Serial.print("Connecting to Wi-Fi SSID: ");
   Serial.println(WIFI_SSID);
-  Serial.print("Password length: ");
-  Serial.println(strlen(WIFI_PASS));
 
-  // Keep AP+STA so the SoftAP stays available during reconnects.
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   wifiAttemptStart = millis();
   wifiConnecting = true;
@@ -452,98 +346,6 @@ void scanWiFiNetworks() {
   }
 }
 
-// ==================== LOCAL SOFTAP WEB PAGE ====================
-static const char LOCAL_PAGE[] = R"page(<!DOCTYPE html>
-<html><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Solar Pump Local</title>
-<style>
-body{font-family:system-ui,sans-serif;background:#0f172a;color:#f1f5f9;margin:0;padding:16px}
-h1{font-size:1.15rem;color:#10b981;margin:0 0 12px}
-.card{background:#1e293b;border:1px solid #334155;border-radius:10px;padding:14px;margin-bottom:12px}
-.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}
-.label{font-size:.72rem;color:#94a3b8}
-.v{font-size:1.35rem;font-weight:700;color:#10b981}
-button{padding:10px 12px;border:0;border-radius:8px;margin:4px 4px 0 0;background:#334155;color:#fff;font-weight:600}
-.on{background:#10b981;color:#06281e}.off{background:#ef4444}
-</style></head><body>
-<h1>Solar Pump - Local Control</h1>
-<div class="card"><div class="grid">
-<div><div class="label">Soil Moisture</div><div class="v" id="soil">--</div></div>
-<div><div class="label">Temperature</div><div class="v" id="temp">--</div></div>
-<div><div class="label">Main Tank</div><div class="v" id="main">--</div></div>
-<div><div class="label">GH Tank</div><div class="v" id="gh">--</div></div>
-<div><div class="label">Battery</div><div class="v" id="bat">--</div></div>
-<div><div class="label">Pump</div><div class="v" id="pwm">--</div></div>
-</div></div>
-<div class="card">
-<div>Mode: <b id="mode">--</b> | <span id="status">--</span></div>
-<div style="margin-top:8px">
-<button class="on" onclick="cmd('mode=AUTO')">AUTO</button>
-<button class="off" onclick="cmd('mode=MANUAL&pwm=0')">PUMP OFF</button>
-<button onclick="cmd('mode=MANUAL&pwm=155')">GENTLE</button>
-<button onclick="cmd('mode=MANUAL&pwm=230')">FULL</button>
-</div></div>
-<script>
-function cmd(q){fetch('/api/control?'+q);}
-async function refresh(){
-  try{
-    const d=await (await fetch('/api/state')).json();
-    document.getElementById('soil').textContent=d.soil_moisture.toFixed(1)+'%';
-    document.getElementById('temp').textContent=d.temperature.toFixed(1)+' C';
-    document.getElementById('main').textContent=d.main_tank_level.toFixed(0)+'%';
-    document.getElementById('gh').textContent=d.gh_tank_level.toFixed(0)+'%';
-    document.getElementById('bat').textContent=d.battery_percent+'% '+d.battery_voltage.toFixed(2)+'V';
-    document.getElementById('pwm').textContent=Math.round(d.pump_pwm/255*100)+'%';
-    document.getElementById('mode').textContent=d.mode;
-    document.getElementById('status').textContent=d.status;
-  }catch(e){}
-}
-setInterval(refresh,2000);refresh();
-</script></body></html>)page";
-
-void handleLocalRoot() {
-  server.send(200, "text/html", LOCAL_PAGE);
-}
-
-void handleLocalState() {
-  String json = "{";
-  json += "\"soil_moisture\":" + String(gSoil, 1) + ",";
-  json += "\"temperature\":" + String(gTemp, 1) + ",";
-  json += "\"humidity\":" + String(gHum, 1) + ",";
-  json += "\"main_tank_level\":" + String(gMainTank, 1) + ",";
-  json += "\"gh_tank_level\":" + String(gGhTank, 1) + ",";
-  json += "\"battery_voltage\":" + String(gBatteryVoltage, 2) + ",";
-  json += "\"battery_percent\":" + String(gBatteryPercent) + ",";
-  json += "\"pump_pwm\":" + String(currentPWM) + ",";
-  json += "\"mode\":\"" + controlMode + "\",";
-  json += "\"lockout\":" + String(gLockout ? "true" : "false") + ",";
-  json += "\"status\":\"" + gStatus + "\"";
-  json += "}";
-  server.send(200, "application/json", json);
-}
-
-void handleLocalControl() {
-  if (server.hasArg("mode")) {
-    String m = server.arg("mode");
-    m.toUpperCase();
-    if (m == "AUTO" || m == "MANUAL") controlMode = m;
-  }
-  if (server.hasArg("pwm")) {
-    manualPWM = constrain(server.arg("pwm").toInt(), 0, 255);
-    controlMode = "MANUAL";
-  }
-  server.send(200, "application/json", "{\"ok\":true}");
-}
-
-void setupLocalWebServer() {
-  server.on("/", handleLocalRoot);
-  server.on("/api/state", handleLocalState);
-  server.on("/api/control", handleLocalControl);
-  server.begin();
-  Serial.println("Local page: http://192.168.4.1");
-}
-
 // Auto-detect the LCD backpack address (PCF8574: 0x20-0x27, PCF8574A: 0x38-0x3F)
 uint8_t findLCDAddress() {
   uint8_t preferred = 0;
@@ -586,7 +388,7 @@ void setup() {
   Wire.begin(21, 22);
   uint8_t lcdAddr = findLCDAddress();
   if (lcdAddr == 0) {
-    Serial.println("LCD not found on 0x27/0x3F, trying 0x27 anyway");
+    Serial.println("LCD not found on 0x20-0x27/0x38-0x3F, trying 0x27 anyway");
     lcdAddr = 0x27;
   }
   lcd = new LiquidCrystal_I2C(lcdAddr, 16, 2);
@@ -594,23 +396,6 @@ void setup() {
   lcd->backlight();
   lcd->clear();
   lcd->setCursor(0, 0);
-
-  if (USE_SERIAL_BRIDGE) {
-    Serial.println("BRIDGE MODE: Wi-Fi disabled, using USB + Bluetooth serial.");
-
-    // Bluetooth Classic SPP: pair the PC with BT_NAME and use its COM port.
-    SerialBT.begin(BT_NAME);
-    Serial.print("Bluetooth started: ");
-    Serial.println(BT_NAME);
-    Serial.println("Pair 'SolarPump-BT' on the PC, then run the bridge on its COM port.");
-
-    lcd->print("BT Bridge Mode");
-    lcd->setCursor(0, 1);
-    lcd->print(BT_NAME);
-    delay(1000);
-    return;  // skip all Wi-Fi setup
-  }
-
   lcd->print("Connecting WiFi");
   lcd->setCursor(0, 1);
   lcd->print(WIFI_SSID);
@@ -618,23 +403,10 @@ void setup() {
   WiFi.setAutoReconnect(false);
   WiFi.persistent(false);
   WiFi.setSleep(false);
-
-  // Scan first (in STA mode), then start the AP so scanning cannot hide it.
   WiFi.mode(WIFI_STA);
+
   scanWiFiNetworks();
   delay(200);
-
-  // SoftAP fallback so the pump can always be controlled locally.
-  WiFi.mode(WIFI_AP_STA);
-  bool apStarted = WiFi.softAP(AP_SSID, AP_PASS, 1, 0, 4);
-  Serial.print("SoftAP: ");
-  Serial.println(apStarted ? "started" : "FAILED");
-  Serial.print("SoftAP SSID: ");
-  Serial.println(AP_SSID);
-  Serial.print("SoftAP IP: ");
-  Serial.println(WiFi.softAPIP());
-  setupLocalWebServer();
-
   startWiFiAttempt();
 
   unsigned long wifiStart = millis();
@@ -652,28 +424,21 @@ void setup() {
   lcd->clear();
   lcd->setCursor(0, 0);
   if (WiFi.status() == WL_CONNECTED) {
-    Serial.println("\nWiFi Connected! IP: " + WiFi.localIP().toString());
+    Serial.println("WiFi Connected! IP: " + WiFi.localIP().toString());
     lcd->print("WiFi Connected");
     lcd->setCursor(0, 1);
     lcd->print(WiFi.localIP().toString());
   } else {
-    Serial.println("\nWiFi Offline - SoftAP local mode");
-    Serial.print("Open http://");
-    Serial.println(WiFi.softAPIP());
-    lcd->print("AP Local Mode");
+    Serial.println("WiFi Offline - will keep retrying in background");
+    lcd->print("WiFi Offline");
     lcd->setCursor(0, 1);
-    lcd->print(WiFi.softAPIP().toString());
+    lcd->print("Retrying...");
   }
   delay(1500);
 }
 
 void loop() {
-  if (!USE_SERIAL_BRIDGE) {
-    ensureWiFi();
-    server.handleClient();
-  }
-
-  readSerialCommands();
+  ensureWiFi();
 
   float tempC = dht.readTemperature();
   float humidityPct = dht.readHumidity();
@@ -683,15 +448,6 @@ void loop() {
   float ghTankPct = readTankLevelPercent(TRIG_GH_TANK, ECHO_GH_TANK, GH_TANK_HEIGHT_CM);
   float batteryVoltage = readBatteryVoltage();
   int batteryPct = batteryPercentFromVoltage(batteryVoltage);
-
-  // Publish the latest readings to the local SoftAP page
-  gSoil = soilPct;
-  gTemp = isnan(tempC) ? 0.0f : tempC;
-  gHum = isnan(humidityPct) ? 0.0f : humidityPct;
-  gMainTank = mainTankPct;
-  gGhTank = ghTankPct;
-  gBatteryVoltage = batteryVoltage;
-  gBatteryPercent = batteryPct;
 
   bool safetyLockout = false;
 
@@ -721,8 +477,6 @@ void loop() {
     }
   }
 
-  gLockout = safetyLockout;
-
   // Cancel any running pulse if a safety interlock engages
   if (safetyLockout && autoPulseActive) {
     autoPulseActive = false;
@@ -739,8 +493,7 @@ void loop() {
     } else {
       // AUTO Mode: local sensor control only (temperature, moisture, tank levels)
       // Soil moisture drives the pump; tank levels act only as safety limits.
-      bool soilDry = soilPct < SOIL_TRIGGER_PCT;      // moisture below 80%
-      bool conditionTriggered = soilDry;
+      bool conditionTriggered = soilPct < SOIL_TRIGGER_PCT;  // moisture below 80%
 
       unsigned long now = millis();
 
@@ -752,7 +505,7 @@ void loop() {
         }
       } else if (conditionTriggered &&
                  (lastPulseEnd == 0 || now - lastPulseEnd >= PUMP_REST_MS)) {
-        // A sensor condition triggered and the rest period elapsed: new 30 s burst
+        // Soil is dry and the rest period elapsed: start a new 30 s burst
         autoPulseActive = true;
         autoPulseStart = now;
       }
@@ -782,27 +535,13 @@ void loop() {
     }
   }
 
-  // 3. Send telemetry (USB bridge or Wi-Fi) and receive commands
+  // 3. Send telemetry and receive commands from Render
   if (millis() - lastSyncTime >= SYNC_INTERVAL_MS) {
     lastSyncTime = millis();
-    if (USE_SERIAL_BRIDGE) {
-      sendSerialTelemetry(soilPct, tempC, humidityPct, mainTankPct, ghTankPct,
-                          safetyLockout, batteryVoltage, batteryPct);
-    } else {
-      syncWithDashboard(soilPct, tempC, humidityPct, mainTankPct, ghTankPct,
-                        safetyLockout, batteryVoltage, batteryPct);
-    }
+    syncWithDashboard(soilPct, tempC, humidityPct, mainTankPct, ghTankPct,
+                      safetyLockout, batteryVoltage, batteryPct);
   }
-
-  gStatus = statusReason;
 
   updateLCD(tempC, humidityPct, soilPct, mainTankPct, ghTankPct);
-
-  // Service the local page / serial commands while waiting for the next cycle
-  unsigned long waitStart = millis();
-  while (millis() - waitStart < 2000) {
-    if (!USE_SERIAL_BRIDGE) server.handleClient();
-    readSerialCommands();
-    delay(10);
-  }
+  delay(2000);
 }
