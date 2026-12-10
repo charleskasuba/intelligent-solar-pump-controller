@@ -257,7 +257,7 @@ def _chat_soil():
     if s["soil_moisture"] < s["target_moisture"] - 3:
         state = "drier than the target, so irrigation is likely needed."
     elif s["soil_moisture"] > s["target_moisture"] + 5:
-        state = "wetter than the target, so the pump should stay off."
+        state = "at or above the target, so the pump should stay off."
     else:
         state = "within the optimal band, so the pump can rest."
     return (
@@ -710,7 +710,7 @@ def generate_recommendations():
         add("info", "Irrigation likely needed",
             "Soil is below target. AUTO/RL mode should start a pump cycle.")
     elif s["soil_moisture"] > s["target_moisture"] + 5:
-        add("warning", "Soil above target",
+        add("success", "Soil moisture has reached the target",
             "Keep the pump off to avoid waterlogging and root disease.")
 
     if s["temperature"] > 32 and s["humidity"] < 45:
